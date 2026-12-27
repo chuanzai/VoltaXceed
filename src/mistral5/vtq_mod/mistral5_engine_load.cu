@@ -3995,6 +3995,18 @@ void Mistral5Engine::Impl::copy_experts_raw_parallel(const gguf::ModelFiles& src
     const uint64_t d1 = m.gguf_dn_off[static_cast<size_t>(m.e0 + e_end)] - d_base;
     if (u1 > u0) std::memcpy(dst_up + u0, src_up + u0, static_cast<size_t>(u1 - u0));
     if (d1 > d0) std::memcpy(dst_down + d0, src_dn + d0, static_cast<size_t>(d1 - d0));
+#if defined(__linux__)
+    // The copy is in RAM now: unmap the file pages just read. They stay in the page cache, but the kernel can reclaim
+    // them at once instead of counting tens of GB as recently used by this process.
+    auto drop_src_pages = [](const uint8_t* p, uint64_t len) {
+      const uintptr_t pg = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+      const uintptr_t a0 = (reinterpret_cast<uintptr_t>(p) + pg - 1u) & ~(pg - 1u);
+      const uintptr_t a1 = (reinterpret_cast<uintptr_t>(p) + static_cast<uintptr_t>(len)) & ~(pg - 1u);
+      if (a1 > a0) (void)::madvise(reinterpret_cast<void*>(a0), static_cast<size_t>(a1 - a0), MADV_DONTNEED);
+    };
+    drop_src_pages(src_up + u0, u1 - u0);
+    drop_src_pages(src_dn + d0, d1 - d0);
+#endif
   };
   run_parallel_slices(nt, worker);
 }
@@ -4264,7 +4276,10 @@ void Mistral5Engine::Impl::load_rank_experts(RankCtx& Rk, uint64_t& out_total_by
             !numa_band_en && (pkg_groups.size() >= 2 && m.E_l >= 2) &&
             (parse_m5_tristate_env("VX_M5_SOCKET_BAND", std::getenv("VX_M5_SOCKET_BAND")) != M5TriState::Off);
         if (!numa_band_en && !sock_band_en) {
-          tgt_nd = numa_nodes.empty() ? -1 : numa_nodes[static_cast<size_t>((m.E_l > 0) ? (m.e0 / m.E_l) : 0) % numa_nodes.size()];
+          // With one rank all offloaded experts belong to it: spread them over the nodes, one node may be too small for them.
+          tgt_nd = (numa_nodes.empty() || W == 1)
+                       ? -1
+                       : numa_nodes[static_cast<size_t>((m.E_l > 0) ? (m.e0 / m.E_l) : 0) % numa_nodes.size()];
           m.host_numa_node = static_cast<int8_t>(tgt_nd);
           const std::vector<int> bind_nds = (tgt_nd >= 0) ? std::vector<int>{tgt_nd} : numa_nodes;
           m.h_up_raw = M5CpuMoePool::alloc_numa_interleaved(m.h_up_raw_bytes, bind_nds);
@@ -4593,7 +4608,10 @@ void Mistral5Engine::Impl::load_rank_experts(RankCtx& Rk, uint64_t& out_total_by
           !numa_band_en && (pkg_groups.size() >= 2 && m.E_l >= 2) &&
           (parse_m5_tristate_env("VX_M5_SOCKET_BAND", std::getenv("VX_M5_SOCKET_BAND")) != M5TriState::Off);
       if (!numa_band_en && !sock_band_en) {
-        tgt_nd = numa_nodes.empty() ? -1 : numa_nodes[static_cast<size_t>((m.E_l > 0) ? (m.e0 / m.E_l) : 0) % numa_nodes.size()];
+        // With one rank all offloaded experts belong to it: spread them over the nodes, one node may be too small for them.
+        tgt_nd = (numa_nodes.empty() || W == 1)
+                     ? -1
+                     : numa_nodes[static_cast<size_t>((m.E_l > 0) ? (m.e0 / m.E_l) : 0) % numa_nodes.size()];
         m.host_numa_node = static_cast<int8_t>(tgt_nd);
         const std::vector<int> bind_nds = (tgt_nd >= 0) ? std::vector<int>{tgt_nd} : numa_nodes;
         m.h_up_raw = M5CpuMoePool::alloc_numa_interleaved(m.h_up_raw_bytes, bind_nds);

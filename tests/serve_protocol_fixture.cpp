@@ -3575,6 +3575,11 @@ vx::serve::VocabData make_mistral_test_vocab(const std::string& pre, const std::
 }
 
 void test_mistral5_tekken_and_serve_protocol() {
+#if defined(_WIN32)
+  _putenv_s("VX_M5_SPLIT_USER_CHARS", "800000");
+#else
+  ::setenv("VX_M5_SPLIT_USER_CHARS", "800000", 1);  // read once, at the first Mistral chat request
+#endif
   using vs = std::vector<std::string>;
   // 1) Tekken v15 (tekken-num3 & tekken) pre-split, ignore_merges, special tokens
   {
@@ -3792,6 +3797,32 @@ void test_mistral5_tekken_and_serve_protocol() {
       json{{"type", "function"},
            {"function", {{"name", "fn2"}, {"parameters", {{"type", "object"}, {"properties", {{"y", {{"type", "integer"}}}}}}}}}},
   });
+
+  // 2-) VX_M5_SPLIT_USER_CHARS: a very long user message is split once near its end, with its start repeated
+  {
+    auto render_user = [&](const std::string& text) {
+      return api.render_chat(json{{"model", "mistral5-nano-95b"},
+                                  {"messages", json::array({json{{"role", "user"}, {"content", text}}})}}.dump());
+    };
+    auto count = [](const std::string& s, std::string_view what) {
+      size_t n = 0;
+      for (size_t p = 0; (p = s.find(what, p)) != std::string::npos; p += what.size()) ++n;
+      return n;
+    };
+    std::string text = "FIRST QUESTION\n\n";
+    while (text.size() < 700000) text += "Some paragraph of a long document.\n\n";
+    const std::string p_short = render_user(text + "LAST QUESTION");
+    check(count(p_short, "[INST]") == 1 && p_short.find(text + "LAST QUESTION") != std::string::npos,
+          "mistral5 long message: below the limit it is unchanged");
+    while (text.size() < 900000) text += "Some paragraph of a long document.\n\n";
+    const std::string p_long = render_user(text + "LAST QUESTION");
+    const size_t second = p_long.rfind("[INST]");
+    check(count(p_long, "[INST]") == 2 && count(p_long, "LAST QUESTION") == 1 && count(p_long, "FIRST QUESTION") == 2,
+          "mistral5 long message: split once, start repeated");
+    check(second != std::string::npos && p_long.find("FIRST QUESTION", second) != std::string::npos &&
+              p_long.find("LAST QUESTION", second) != std::string::npos && p_long.size() - second < 50000,
+          "mistral5 long message: last part holds the repeated start and the end");
+  }
 
   // 2a) Non-streaming: [THINK]...[/THINK] + content + multi-call [TOOL_CALLS] + single BOS check
   {

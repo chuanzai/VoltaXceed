@@ -3866,6 +3866,49 @@ vxjnum ::= "-"? ("0" | [1-9] [0-9]{0,15}) ("." [0-9]{1,16})? ([eE] [+-]? [0-9]{1
       }
     }
 
+    // Mistral loses track of whose turn it is when [INST] is about 500k tokens back: the first token becomes a near
+    // tie, and answers come back empty or repeat the question. Cut such a message once, at a paragraph shortly before its
+    // end, so a fresh [INST] stands near the question, and repeat its start there. Off by
+    // default because it adds text to the prompt; VX_M5_SPLIT_USER_CHARS sets the size in bytes from which it happens.
+    if (mistral_dialect) {
+      static const size_t split_min = [] {
+        const char* e = std::getenv("VX_M5_SPLIT_USER_CHARS");
+        return (e && *e) ? static_cast<size_t>(std::max(0LL, std::atoll(e))) : size_t{0};
+      }();
+      constexpr size_t kTail = 4000, kSearch = 40000;  // keep the last ~4,000 characters together, look back at most 40,000
+      json cut = json::array();
+      for (auto& m : msgs) {
+        const bool longu = split_min > kTail + kSearch && m["role"].is_string() && m["role"].get_ref<const std::string&>() == "user" &&
+                           m["content"].is_string() && m["content"].get_ref<const std::string&>().size() > split_min;
+        if (longu) {
+          const std::string& txt = m["content"].get_ref<const std::string&>();
+          const size_t lim = txt.size() - kTail;
+          size_t p = txt.rfind("\n\n", lim);
+          size_t at = (p == std::string::npos || lim - p > kSearch) ? std::string::npos : p + 2;
+          if (at == std::string::npos && (p = txt.rfind('\n', lim)) != std::string::npos && lim - p <= kSearch) at = p + 1;
+          if (at != std::string::npos) {
+            json a = m, b = m;
+            a["content"] = txt.substr(0, at);
+            // An instruction at the start of the message is just as far away: show the start (up to ~2,000 characters,
+            // whole paragraphs or lines) again in front of the last part. Nothing is removed from the message.
+            constexpr size_t kHead = 2000;
+            size_t he = txt.rfind("\n\n", kHead);
+            if (he == std::string::npos || he < 20) he = txt.rfind('\n', kHead);
+            if (he == std::string::npos || he < 20) he = txt.rfind(' ', kHead);
+            std::string head = (he == std::string::npos || he < 20) ? std::string() : txt.substr(0, he);
+            b["content"] = head.empty() ? txt.substr(at)
+                                        : "My long message above started with this:\n\"\"\"\n" + head +
+                                              "\n\"\"\"\n\nHere is the last part of it:\n\n" + txt.substr(at);
+            cut.push_back(std::move(a));
+            cut.push_back(std::move(b));
+            continue;
+          }
+        }
+        cut.push_back(m);
+      }
+      msgs = std::move(cut);
+    }
+
     const std::string raw_dump = msgs.dump(-1, ' ', false, json::error_handler_t::replace);
     const std::string tools_dump = tools.is_null() ? std::string() : tools.dump(-1, ' ', false, json::error_handler_t::replace);
     const std::string kw_dump = kw.is_null() ? std::string() : kw.dump(-1, ' ', false, json::error_handler_t::replace);

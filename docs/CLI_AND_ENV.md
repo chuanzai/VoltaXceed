@@ -378,9 +378,12 @@ Behind Docker UIs (e.g., Open WebUI) or reverse proxies, pass `--api-key <secret
 | **`VX_M5_MMAP_OFFLOAD`** | `0` | Zero-copy `mmap` host expert offload (`1`=force; auto-fallback if pinned alloc fails). |
 | **`VX_M5_CPU_HYBRID`** | `auto` | Concurrent GPU + CPU AVX2 FITQ 1.0 MoE offload (`auto`=when offloading; `0`=GPU; `1`=force). |
 | **`VX_M5_CPU_THREADS`** | `auto` | CPU hybrid worker count (`auto` = physical P-cores minus 1 on `>= 6`-core CPUs). |
+| **`VX_M5_CPU_T4`** | `1` | Whole-block AVX2 INT8 kernels for `VTQ_T4` CPU experts, bit-identical results (`0`=generic kernels). |
 | **`VX_M5_SUPER_CHUNK`** | `auto` | Layer-First super-chunk prefill capacity for offloaded FITQ 1.0 (`auto` up to `16384`; `0`=off). |
 | **`VX_M5_DRAFT_LM_Q4`** | `auto` | Draft-only group-32 Q4 shortlist `lm_head` for MTP (`auto` `vocab >= 65536`; `1`=lift; `0`=off). |
 | **`VX_M5_ADAPTIVE_DEPTH`** | `1` | Acceptance-aware adaptive MTP depth (`1`=on, `0`=fixed base depth; fixed in `reproducible`). |
+| **`VX_M5_SPLIT_USER_CHARS`** | `0` | Opt-in: splits one user message above this size (bytes) near its end and repeats its start there (`800000` suits 500K prompts). |
+| **`VX_ALLOW_EMPTY_ANSWER`** | `0` | `1` allows an end token as first token after prompts of `200,000`+ tokens (all models). |
 
 - **Mistral 5 Detailed Rules**:
   - **`VX_M5_LL8` / `VX_M5_LL8_F16`**:

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <limits>
@@ -2563,6 +2564,19 @@ void Scheduler::sample_first(Req& r, const std::vector<float>& logits) {
     const spec::Dist p = spec::truncate_softmax(eff_logits, scfg);
     spec::PhiloxDecider dec(r.g.seed);
     t = p.tok[static_cast<size_t>(dec.pick(p, static_cast<int32_t>(r.g.prompt.size()), 0, 0, spec::Draw::Plain))];
+    // An end token as the very first token gives an empty answer. Seen with prompts of about 500k tokens, where the
+    // first token is nearly a tie; shorter prompts are left alone. Take the best other token instead.
+    // VX_ALLOW_EMPTY_ANSWER=1 restores the old behaviour.
+    constexpr size_t kLongPrompt = 200000;
+    static const bool allow_empty = [] { const char* s = std::getenv("VX_ALLOW_EMPTY_ANSWER"); return s && std::atoi(s) > 0; }();
+    const auto& eos_ids = b_.info().eos;
+    if (!allow_empty && r.g.prompt.size() >= kLongPrompt && !has_grammar && r.g.max_tokens != 1 && std::find(eos_ids.begin(), eos_ids.end(), t) != eos_ids.end()) {
+      for (const int32_t e : eos_ids)
+        if (e >= 0 && static_cast<size_t>(e) < eff_logits.size()) eff_logits[static_cast<size_t>(e)] = -INFINITY;
+      const spec::Dist p2 = spec::truncate_softmax(eff_logits, scfg);
+      t = p2.tok[static_cast<size_t>(dec.pick(p2, static_cast<int32_t>(r.g.prompt.size()), 0, 0, spec::Draw::Plain))];
+      std::fprintf(stderr, "[first-token] end token skipped after %zu prompt tokens\n", r.g.prompt.size());
+    }
     if (r.g.want_top_logprobs >= 0) {
       first_lp.push_back(compute_token_logprob(eff_logits.data(), eff_logits.size(), t, r.g.want_top_logprobs));
     }
