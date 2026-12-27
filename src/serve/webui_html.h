@@ -467,29 +467,16 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
       <rect x="11" y="32" width="26" height="7" rx="3.5" fill="currentColor"/>
     </svg>
     <span>voltaxceed</span>
-    <span class="st-brand-badge">V100</span>
   </a>
   <nav class="st-tabs" role="tablist" aria-label="Views">
     <button class="st-tab" role="tab" id="tab-btn-chat" data-tab="chat" aria-selected="true">
       <svg class="st-icon st-icon--sm"><use href="#i-chat"/></svg><span data-i18n="tab.chat">对话</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" data-tab="monitor" aria-selected="false">
       <svg class="st-icon st-icon--sm"><use href="#i-activity"/></svg><span data-i18n="tab.monitor">监控</span></button>
-    <button class="st-tab" role="tab" id="tab-btn-requests" data-tab="requests" aria-selected="false">
-      <svg class="st-icon st-icon--sm"><use href="#i-requests"/></svg><span data-i18n="tab.requests">请求</span></button>
-    <button class="st-tab" role="tab" id="tab-btn-models" data-tab="models" aria-selected="false">
-      <svg class="st-icon st-icon--sm"><use href="#i-models"/></svg><span data-i18n="tab.models">模型</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" data-tab="about" aria-selected="false">
       <svg class="st-icon st-icon--sm"><use href="#i-info"/></svg><span data-i18n="tab.about">关于</span></button>
   </nav>
   <span class="spacer"></span>
-  <button type="button" class="st-btn st-btn--icon st-btn--sm" id="theme-btn" title="Theme / 主题">
-    <svg class="st-icon st-icon--sm"><use href="#i-moon" id="theme-icon-use"/></svg>
-  </button>
-  <select class="st-select" id="lang-select" aria-label="Language" style="width:92px;height:32px;font-size:12.5px">
-    <option value="zh">简体中文</option>
-    <option value="en">English</option>
-    <option value="ko">한국어</option>
-  </select>
   <span class="st-pill" id="pill" data-state="connecting">
     <span class="st-pill__dot"></span><span id="pill-text">Connecting…</span>
   </span>
@@ -519,8 +506,7 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
             <svg class="st-icon st-icon--sm"><use href="#i-plus"/></svg><span data-i18n="chat.new">新对话</span>
           </button>
           <span class="spacer"></span>
-          <button type="button" class="st-btn st-btn--icon st-btn--sm" id="import-chat-btn")VXW";
-    static constexpr std::string_view kPart6 = R"VXW( title="Import .md / .json" data-i18n-title="chat.import">
+          <button type="button" class="st-btn st-btn--icon st-btn--sm" id="import-chat-btn" title="Import .md / .json" data-i18n-title="chat.import">
             <svg class="st-icon st-icon--sm"><use href="#i-upload"/></svg></button>
           <input type="file" id="import-chat-file" accept=".json,.md,.markdown,.txt" multiple hidden>
           <button type="button" class="st-btn st-btn--icon st-btn--sm" id="sidebar-collapse-btn" title="Collapse" data-i18n-title="chat.hideList">
@@ -532,7 +518,8 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
       <div class="chat-main">
         <div class="chat-top">
           <button type="button" class="st-btn st-btn--icon st-btn--sm" id="sidebar-toggle" title="Toggle chat list">
-            <svg class="st-icon st-icon--sm"><use href="#i-panel"/></svg></button>
+            <svg class="st-icon st-icon--sm"><use href="#i-panel"/></s)VXW";
+    static constexpr std::string_view kPart6 = R"VXW(vg></button>
           <div class="model-pick">
             <select class="st-select" id="chat-model-select" aria-label="Model"></select>
           </div>
@@ -572,8 +559,6 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
                 <input type="file" id="file" accept="image/*" multiple hidden>
                 <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="sampling-btn">
                   <svg class="st-icon st-icon--sm"><use href="#i-sliders"/></svg><span data-i18n="drawer.title">生成参数</span></button>
-                <button type="button" class="st-btn st-btn--icon st-btn--sm" id="new-chat-btn-2" title="New chat" data-i18n-title="chat.new">
-                  <svg class="st-icon st-icon--sm"><use href="#i-new-chat"/></svg></button>
                 <span class="spacer"></span>
                 <span class="muted small" id="composer-hint"></span>
                 <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>
@@ -596,6 +581,8 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
         <div class="row">
           <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="monitor-refresh-btn">
             <svg class="st-icon st-icon--sm"><use href="#i-refresh"/></svg><span data-i18n="mon.refresh">立即刷新</span></button>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="open-api-monitor-btn">
+            <svg class="st-icon st-icon--sm"><use href="#i-requests"/></svg><span data-i18n="tab.requests">请求</span></button>
           <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="monitor-share-btn">
             <svg class="st-icon st-icon--sm"><use href="#i-share"/></svg><span data-i18n="mon.share">导出快照</span></button>
         </div>
@@ -645,8 +632,7 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
         <div class="card-pad" style="padding-bottom:10px"><h2 class="card-title" style="margin:0">Slots · 并发槽位</h2></div>
         <div class="table-wrap">
           <table class="st-table">
-            <thead><tr><th>Slot</th><th>State</th><th>KV Used</th><th>Prompt / Fed)VXW";
-    static constexpr std::string_view kPart7 = R"VXW(</th><th>Decoded</th><th>Flags</th></tr></thead>
+            <thead><tr><th>Slot</th><th>State</th><th>KV Used</th><th>Prompt / Fed</th><th>Decoded</th><th>Flags</th></tr></thead>
             <tbody id="slots-body"></tbody>
           </table>
         </div>
@@ -660,13 +646,15 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
       <div class="monitor-head">
         <h1 data-i18n="req.title">API 请求监控</h1>
         <div class="row">
+          <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="req-back-monitor-btn">← <span data-i18n="tab.monitor">监控</span></button>
           <span class="muted small" id="req-updated"></span>
           <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="req-clear-btn" data-i18n="req.clear">清除已完成</button>
         </div>
       </div>
       <div class="st-card req-cards">
         <div class="metric-card">
-          <span class="metric-label" data-i18n="req.model">模型状态</span>
+       )VXW";
+    static constexpr std::string_view kPart7 = R"VXW(   <span class="metric-label" data-i18n="req.model">模型状态</span>
           <div class="metric-value" id="req-loaded" style="font-size:24px">—</div>
           <span class="metric-sub mono" id="req-model-name">—</span>
         </div>
@@ -741,15 +729,15 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
     </div>
   </section>
 
-  <!-- ============================ Models ============================ -->
-  <section class="view view--models" id="view-models" role="tabpanel" hidden>
+  <!-- ============================ About ============================ -->
+  <section class="view view--about" id="view-about" role="tabpanel" hidden>
     <div class="page-narrow">
-      <div class="monitor-head" style="margin-bottom:18px">
-        <h1 style="margin:0" data-i18n="tab.models">模型</h1>
-        <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="models-refresh-btn"><svg class="st-icon st-icon--sm"><use href="#i-refresh"/></svg><span data-i18n="mon.refresh">刷新</span></button>
-      </div>
+      <h1 data-i18n="tab.about">关于与设置</h1>
       <div class="st-card card-pad" style="margin-bottom:18px">
-        <h2 class="card-title"><svg class="st-icon st-icon--sm"><use href="#i-cpu"/></svg><span data-i18n="models.active">当前已加载模型</span></h2>
+        <div class="row wrap" style="justify-content:space-between;margin-bottom:10px">
+          <h2 class="card-title" style="margin:0"><svg class="st-icon st-icon--sm"><use href="#i-cpu"/></svg><span data-i18n="models.active">当前已加载模型</span></h2>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="models-refresh-btn"><svg class="st-icon st-icon--sm"><use href="#i-refresh"/></svg><span data-i18n="mon.refresh">刷新</span></button>
+        </div>
         <div id="active-model-detail"></div>
         <div class="row wrap" style="margin-top:14px">
           <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="sleep-btn" data-i18n="models.sleep">休眠 (Sleep)</button>
@@ -757,23 +745,15 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
           <span class="spacer"></span>
           <button type="button" class="st-btn st-btn--secondary st-btn--sm st-btn--danger" id="unload-btn" data-i18n="models.unload">卸载模型</button>
         </div>
-        <p class="muted small" id="models-op-status" style="margin:12px 0 0"></p>
+        <p class="muted small" id="models-op-status" style="margin:10px 0 0"></p>
       </div>
       <h2 class="card-title" style="font-size:16px;margin:0 0 10px" data-i18n="models.catalog">模型目录（Router Mode / 热切换）</h2>
-      <div id="models-list"></div>
-    </div>
-  </section>
-
-  <!-- ============================ About ============================ -->
-  <section class="view view--about" id="view-about" role="tabpanel" hidden>
-    <div class="page-narrow">
-      <h1 data-i18n="tab.about">关于与设置</h1>
+      <div id="models-list" style="margin-bottom:22px"></div>
       <div class="about-grid">
         <div class="st-card card-pad">
           <h2 class="card-title" data-i18n="about.server">服务信息</h2>
           <div class="kv-list" id="about-server-info" style="grid-template-columns:1fr"></div>
-)VXW";
-    static constexpr std::string_view kPart8 = R"VXW(          <div class="row" style="margin-top:12px">
+          <div class="row" style="margin-top:12px">
             <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="view-template-btn" data-i18n="about.template">查看 Chat Template</button>
           </div>
           <pre class="pre-box" id="template-box" hidden style="margin-top:10px;max-height:280px;color:var(--st-ink)"></pre>
@@ -786,7 +766,8 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
             <div class="row">
               <input type="password" class="st-input mono" id="about-api-key" autocomplete="off" placeholder="未设置">
               <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="about-key-save" data-i18n="auth.save">保存</button>
-              <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="about-key-clear" data-i18n="about.clear">清除</button>
+              <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="about-key-c)VXW";
+    static constexpr std::string_view kPart8 = R"VXW(lear" data-i18n="about.clear">清除</button>
             </div>
           </div>
           <div class="field-row">
@@ -891,8 +872,7 @@ main { height: calc(100vh - 60px); height: calc(100dvh - 60px); position: relati
 <div id="toasts" aria-live="polite"></div>
 <script>
 (function () {
-")VXW";
-    static constexpr std::string_view kPart9 = R"VXW(use strict";
+"use strict";
 // Bilingual+ dictionaries (zh / en / ko), zero external dependencies.
 const I18N = {
   zh: {
@@ -903,7 +883,8 @@ const I18N = {
     "chat.subtitleLoading": "模型加载中或尚未加载，发送消息前请确认服务状态",
     "composer.placeholder": "输入消息…（Enter 发送，Shift+Enter 换行，可粘贴图片）",
     "composer.attach": "附加图片", "composer.stop": "停止", "composer.send": "发送",
-    "drawer.title": "生成参数", "drawer.system": "System Prompt（每轮会话默认）", "drawer.thinking": "推理强度 reasoning_effort",
+    "drawer.title": "生成参数", "drawer.system": "System Prompt（每轮会话默认）", "drawer.think)VXW";
+    static constexpr std::string_view kPart9 = R"VXW(ing": "推理强度 reasoning_effort",
     "drawer.stream": "流式输出 (SSE)", "drawer.keepReason": "历史中携带 reasoning_content", "drawer.reset": "恢复服务端默认",
     "edit.banner": "正在编辑历史消息，发送后将从这里重新生成（原分支保留在本地历史中）。", "edit.cancel": "取消编辑",
     "mon.refresh": "刷新", "mon.share": "导出快照", "mon.trend": "实时速率与负载趋势", "mon.tier": "MoE 专家驻留与硬件状态",
@@ -958,8 +939,7 @@ const I18N = {
     "about.server": "Server information", "about.template": "View chat template", "about.prefs": "Preferences & connection", "about.clear": "Clear",
     "about.theme": "Theme", "about.lang": "Language", "about.showReason": "Expand reasoning by default", "about.enterSend": "Enter sends message",
     "about.api": "Compatible APIs & example", "theme.dark": "Dark", "theme.light": "Light", "theme.system": "System",
-    "common.copy": "Copy", "common.copied": "Copied", "common.ok": "Done", "common.copyCurl": "Copy curl exampl)VXW";
-    static constexpr std::string_view kPart10 = R"VXW(e",
+    "common.copy": "Copy", "common.copied": "Copied", "common.ok": "Done", "common.copyCurl": "Copy curl example",
     "auth.title": "API key required", "auth.hint": "This server requires authentication:", "auth.save": "Save",
     "warn.storageFull": "Browser storage is full — some chats could not be saved locally. Export important chats.",
     "pill.connecting": "Connecting…", "pill.ready": "Ready", "pill.idle": "Idle", "pill.generating": "Generating", "pill.reading": "Reading",
@@ -967,7 +947,8 @@ const I18N = {
     "pill.keyNeeded": "API key needed", "pill.unreachable": "Server unreachable", "pill.stale": "Reconnecting…",
     "state.idle": "Waiting for a request", "state.generating": "Generating tokens", "state.reading": "Reading prompt", "state.queued": "Requests queued",
     "state.loading": "Loading model", "state.sleeping": "Engine sleeping (wake to resume)", "state.unloaded": "Model unloaded",
-    "model.load": "Load", "model.swap": "Switch to model", "model.loaded": "Loaded", "model.unload": "Unload", "model.notLoaded": "Not loaded",
+    "model.load": "Load", "model.swap": "Switch to model", "model.loaded": "Loaded", "model.unloa)VXW";
+    static constexpr std::string_view kPart10 = R"VXW(d": "Unload", "model.notLoaded": "Not loaded",
     "toast.storageFullTitle": "Storage full", "toast.storageFullText": "Browser storage is full. Saving old chats failed — export backups.",
     "toast.sendEmpty": "Type a message first", "toast.stopped": "Generation stopped", "toast.loadOk": "Model loaded", "toast.loadFail": "Model load failed",
     "toast.unloadOk": "Model unloaded", "toast.keySaved": "API key saved", "toast.contextExceeded": "Context length exceeded — shorten the prompt or start a new chat",
@@ -1036,8 +1017,7 @@ function t(key, vars) {
   return s;
 }
 function applyI18n() {
-  currentLang = ["zh", "en", "ko"].includes(currentLang) ? c)VXW";
-    static constexpr std::string_view kPart11 = R"VXW(urrentLang : detectDefaultLang();
+  currentLang = ["zh", "en", "ko"].includes(currentLang) ? currentLang : detectDefaultLang();
   document.documentElement.lang = currentLang === "zh" ? "zh-CN" : currentLang;
   document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.getAttribute("data-i18n")); });
   document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = t(el.getAttribute("data-i18n-placeholder")); });
@@ -1052,7 +1032,8 @@ function applyI18n() {
 // Escapes all HTML before applying inline syntax; code fences are tokenized first so their content stays verbatim.
 function escapeHtml(s) {
   return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    .replace(/&/g, "&amp;").replace(/</)VXW";
+    static constexpr std::string_view kPart11 = R"VXW(g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function mdInline(src) {
@@ -1238,8 +1219,7 @@ function ensureChatShape(c) {
   if (!c.deletedMsgIds || typeof c.deletedMsgIds !== "object") c.deletedMsgIds = {};
   if (!Array.isArray(c.messages)) c.messages = [];
   const seen = new Set();
-  for (let i = 0; i < c.message)VXW";
-    static constexpr std::string_view kPart12 = R"VXW(s.length; i++) {
+  for (let i = 0; i < c.messages.length; i++) {
     const m = c.messages[i];
     if (!m) continue;
     if (!m.id || seen.has(m.id)) m.id = "legacy_" + c.id + "_" + i;
@@ -1263,7 +1243,8 @@ function sanitizeChatForDisk(c, opts = {}) {
   if (msgs.length > MAX_KEEP_MESSAGES) msgs = msgs.slice(msgs.length - MAX_KEEP_MESSAGES);
   const out = {
     id: c.id, title: c.title || "", messages: msgs, deletedMsgIds: del,
-    rev: c.rev || 1, updatedAt: c.updatedAt || Date.now(),
+    rev: c.rev || )VXW";
+    static constexpr std::string_view kPart12 = R"VXW(1, updatedAt: c.updatedAt || Date.now(),
   };
   if (c.model) out.model = c.model;
   if (!opts.keepModel) delete out.model;
@@ -1440,8 +1421,7 @@ async function saveChatToDisk(c, opts = {}) {
   return withStorageLock(() => {
     const deleted = readJsonKey(CHAT_DEL_KEY, {});
     if (deleted[c.id]) return { ok: false, deleted: true };
-    const )VXW";
-    static constexpr std::string_view kPart13 = R"VXW(disk = readJsonKey(CHAT_KEY_PFX + c.id, null);
+    const disk = readJsonKey(CHAT_KEY_PFX + c.id, null);
     const diskRev = (disk && disk.rev) || 0;
     if (disk && diskRev > baseRev && !sameChatContent(disk, sanitizeChatForDisk(c, { keepModel: true }))) {
       conflictDetected = true;
@@ -1458,7 +1438,8 @@ async function saveChatToDisk(c, opts = {}) {
       // Clean old tombstoned messages out of written array only for UI filtering (disk retains recoverable records).
       c.messages = (c.messages || []).filter(Boolean).map(m => cloneMsg(m));
       c.deletedMsgIds = merged.deletedMsgIds;
-      c.rev = merged.rev;
+      c.rev )VXW";
+    static constexpr std::string_view kPart13 = R"VXW(= merged.rev;
       c._baseRev = merged.rev;
       c._dirty = false;
       c._saveFailed = false;
@@ -1629,8 +1610,7 @@ function buildOpenAIMessages(chat, opts = {}) {
   for (const m of list) {
     if (m.role === "user") {
       if (Array.isArray(m.images) && m.images.length) {
-        const parts = m.images.map(u => ({ type: "image_url", ima)VXW";
-    static constexpr std::string_view kPart14 = R"VXW(ge_url: { url: u } }));
+        const parts = m.images.map(u => ({ type: "image_url", image_url: { url: u } }));
         if (m.text) parts.push({ type: "text", text: m.text });
         out.push({ role: "user", content: parts });
       } else {
@@ -1654,7 +1634,8 @@ function buildOpenAIMessages(chat, opts = {}) {
 ;
 // Main Web console controller for VoltaXceed (`vx serve`).
 // Strata-inspired layout: Chat / Monitor / Requests (API Monitor) / Models / About.
-// Zero CDN, zero external libraries; works both on enhanced backends (/api/dashboard, /api/requests)
+// Zero CDN, zero external libraries; works both on enhanced backends (/api/dashboard)VXW";
+    static constexpr std::string_view kPart14 = R"VXW(, /api/requests)
 // and on older binaries via automatic fallback to /health + /slots + /v1/status + local request log.
 
 const $ = id => document.getElementById(id);
@@ -1834,8 +1815,7 @@ function setAuthBanner(open) {
   if (b) b.hidden = !open;
   if (open) {
     const inp = $("auth-key-input");
-    if (inp && !inp.value) inp.value = apiKey;)VXW";
-    static constexpr std::string_view kPart15 = R"VXW(
+    if (inp && !inp.value) inp.value = apiKey;
   }
 }
 function saveApiKey(key) {
@@ -1866,7 +1846,8 @@ function updatePillFromDash() {
   if (!lastDash) return;
   const live = lastDash.live || {};
   const h = lastDash.health || health || {};
-  if (dashFailCount >= 3) { setPill("error", t("pill.unreachable")); return; }
+  if (dashFailCount >= 3) { setPill("error", t("pill)VXW";
+    static constexpr std::string_view kPart15 = R"VXW(.unreachable")); return; }
   const map = {
     idle: ["idle", t("pill.idle")], generating: ["generating", t("pill.generating")],
     reading: ["reading", t("pill.reading")], queued: ["queued", t("pill.queued")],
@@ -2039,8 +2020,7 @@ async function fetchLegacySnapshot() {
   if (window._legacyPrevSlots && window._legacyPrevAt) {
     dt = Math.max(0.3, (now - window._legacyPrevAt) / 1000);
     const prevMap = window._legacyPrevSlots;
-    for (const s of (sd || [])))VXW";
-    static constexpr std::string_view kPart16 = R"VXW( {
+    for (const s of (sd || [])) {
       const id = s.id;
       const before = prevMap[id];
       if (before != null && s.n_decoded >= before) dec += (s.n_decoded - before);
@@ -2065,7 +2045,8 @@ async function fetchLegacySnapshot() {
     ts: now / 1000, health: h, status: st || {}, slots: sd || [], props: props || {},
     models: { data: modelsList }, hardware: { gpus: [] },
     live: {
-      state, active, queued, decode_tps: active > 0 ? Math.round(dec / dt * 10) / 10 : 0,
+      state, active, queued, d)VXW";
+    static constexpr std::string_view kPart16 = R"VXW(ecode_tps: active > 0 ? Math.round(dec / dt * 10) / 10 : 0,
       prefill_tps: pref, kv_used_pct: Number(h.kv_used_pct) || 0,
     },
   };
@@ -2074,29 +2055,32 @@ async function fetchLegacySnapshot() {
 // ------------------------------------------------------------------ Tabs & routing
 let currentTab = "chat";
 function setTab(tab, pushHash = true) {
-  const valid = ["chat", "monitor", "requests", "models", "about"];
+  const valid = ["chat", "monitor", "requests", "about"];
+  if (tab === "models") tab = "about";
   if (!valid.includes(tab)) tab = "chat";
   currentTab = tab;
-  document.querySelectorAll(".st-tab[data-tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
-  for (const v of valid) {
+  // Top bar mirrors Strata (Chat / Monitor / About): API Monitor is a sub-page under Monitor.
+  const navTab = tab === "requests" ? "monitor" : tab;
+  document.querySelectorAll(".st-tab[data-tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === navTab)));
+  for (const v of ["chat", "monitor", "requests", "about"]) {
     const el = $("view-" + v);
     if (el) el.hidden = v !== tab;
   }
   if (pushHash) {
-    const targetHash = "#" + tab;
+    const targetHash = tab === "chat" ? "/" : ("#" + tab);
     if (location.hash !== targetHash) history.replaceState(null, "", targetHash);
   }
   if (tab === "monitor") { pollDashboard(true).then(() => drawRateChart()); refreshRequests(); }
   if (tab === "requests") { refreshRequests(); }
-  if (tab === "models") { loadPropsAndModels(true); renderModels(); }
-  if (tab === "about") { loadPropsAndModels(false); renderAbout(); }
+  if (tab === "about") { loadPropsAndModels(true).then(() => renderModels()); renderModels(); renderAbout(); }
   if (tab === "chat") { renderChat(); renderModelSelect(); }
 }
 function initialRoute() {
   const p = location.pathname;
   const h = (location.hash || "").replace(/^#/, "");
-  if (p === "/monitor" || p === "/monitor.html" || h === "monitor-page") return "requests";
-  if (["chat", "monitor", "requests", "models", "about"].includes(h)) return h;
+  if (p === "/monitor" || p === "/monitor.html" || h === "monitor-page" || h === "requests") return "requests";
+  if (h === "models") return "about";
+  if (["chat", "monitor", "about"].includes(h)) return h;
   return "chat";
 }
 
@@ -2250,8 +2234,7 @@ function renderEmptySubtitle() {
   }
   const grid = $("suggest-grid");
   if (grid && !grid.children.length) {
-    for (let)VXW";
-    static constexpr std::string_view kPart17 = R"VXW( i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 4; i++) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "suggest-card";
@@ -2268,7 +2251,8 @@ function estimateTokens(c) {
   for (const m of effectiveMessages(c)) {
     chars += (m.text || "").length + (m.reasoning || "").length * 0.5 + ((m.images && m.images.length) ? 1000 : 0);
     if (m.tool_calls) chars += JSON.stringify(m.tool_calls).length;
-  }
+  )VXW";
+    static constexpr std::string_view kPart17 = R"VXW(}
   return Math.round(chars / 2.6);
 }
 function renderCtxChip() {
@@ -2458,8 +2442,7 @@ function fillMsgElement(refs, m, chat, forceFull) {
       refs.content.innerHTML = html || (m._stopped ? "" : "");
     }
   }
-)VXW";
-    static constexpr std::string_view kPart18 = R"VXW(
+
   if (m._streaming) {
     refs.streamStats.hidden = false;
     refs.streamStats.textContent = m._streamStatText || "";
@@ -2477,7 +2460,8 @@ function fillMsgElement(refs, m, chat, forceFull) {
         const ct = u.completion_tokens != null ? u.completion_tokens : (u.output_tokens || 0);
         const cached = u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens;
         let line = `${fmtInt(pt)} in` + (cached ? ` (${fmtInt(cached)} cached)` : "") + ` · ${fmtInt(ct)} out`;
-        if (u.vx) {
+        if (u.vx) )VXW";
+    static constexpr std::string_view kPart18 = R"VXW({
           if (Number.isFinite(u.vx.decode_tok_s) && u.vx.decode_tok_s > 0) line += ` · ${u.vx.decode_tok_s.toFixed(1)} tok/s`;
           if (Number.isFinite(u.vx.ttft_ms) && u.vx.ttft_ms > 0) line += ` · TTFT ${(u.vx.ttft_ms / 1000).toFixed(2)}s`;
         } else if (m._wallS && ct > 1) {
@@ -2640,8 +2624,7 @@ function upsertLocalRequest(rec) {
 async function sendMessage(opts = {}) {
   if (sendingPending) return;
   const text = $("input").value.trim();
-  if (!text && pendingImages.length === 0) { toast("info", t("toast.s)VXW";
-    static constexpr std::string_view kPart19 = R"VXW(endEmpty"), ""); return; }
+  if (!text && pendingImages.length === 0) { toast("info", t("toast.sendEmpty"), ""); return; }
 
   let toolsPayload = null;
   if (settings.toolsText && settings.toolsText.trim()) {
@@ -2662,7 +2645,8 @@ async function sendMessage(opts = {}) {
   let chat = opts.regenChat || currentChat();
   if (!chat) {
     chat = makeChat("");
-    chats.unshift(chat);
+    chats.unshift(chat);)VXW";
+    static constexpr std::string_view kPart19 = R"VXW(
     await switchActiveChat(chat.id, false);
   }
   // Ensure chat is in chats[] (new chat case above).
@@ -2818,8 +2802,7 @@ async function sendMessage(opts = {}) {
       };
       const flushBuffer = finalFlush => {
         let sep;
-        while ((sep = buf.search(/\r?\n\r?\n/)VXW";
-    static constexpr std::string_view kPart20 = R"VXW()) >= 0) {
+        while ((sep = buf.search(/\r?\n\r?\n/)) >= 0) {
           const raw = buf.slice(0, sep);
           const match = buf.slice(sep).match(/^\r?\n\r?\n/);
           buf = buf.slice(sep + match[0].length);
@@ -2840,7 +2823,8 @@ async function sendMessage(opts = {}) {
       }
     } else {
       const data = await res.json();
-      const ch = (data.choices && data.choices[0]) || {};
+      const ch = (data)VXW";
+    static constexpr std::string_view kPart20 = R"VXW(.choices && data.choices[0]) || {};
       const msg = ch.message || {};
       assistantMsg.text = msg.content || ch.text || "";
       assistantMsg.reasoning = msg.reasoning_content || "";
@@ -2992,15 +2976,15 @@ function renderMonitor(m) {
   if (live.decode_tps > 0 && live.state === "generating") detailBits.push(`${Number(live.decode_tps).toFixed(1)} tok/s`);
   $("state-detail").textContent = detailBits.join(" · ");
   const badges = [];
-  if (h.model) badges.pus)VXW";
-    static constexpr std::string_view kPart21 = R"VXW(h(`<span class="st-badge st-badge--ok">${escapeHtml(h.model)}</span>`);
+  if (h.model) badges.push(`<span class="st-badge st-badge--ok">${escapeHtml(h.model)}</span>`);
   if (back.kv_mode || h.kv_mode) badges.push(`<span class="st-badge">KV ${escapeHtml(back.kv_mode || h.kv_mode)}</span>`);
   if (back.drafter || h.drafter) badges.push('<span class="st-badge st-badge--info">MTP / Spec</span>');
   if (back.offloading) badges.push('<span class="st-badge st-badge--warn">VRAM↔RAM Offload</span>');
   if (Array.isArray(back.lossy) && back.lossy.length) badges.push(`<span class="st-badge st-badge--warn">lossy: ${back.lossy.length}</span>`);
   else if (back.name) badges.push('<span class="st-badge st-badge--ok">Exact / Lossless</span>');
   if (back.mode) badges.push(`<span class="st-badge">${escapeHtml(back.mode)}</span>`);
-  $("state-badges").innerHTML = badges.join("");
+  $()VXW";
+    static constexpr std::string_view kPart21 = R"VXW("state-badges").innerHTML = badges.join("");
 
   const progWrap = $("state-progress");
   if (Number.isFinite(live.prompt_progress)) {
@@ -3117,8 +3101,7 @@ function drawRateChart() {
   const plotW = Math.max(10, w - padL - padR), plotH = Math.max(10, h - padT - padB);
 
   let maxRate = 50;
-  fo)VXW";
-    static constexpr std::string_view kPart22 = R"VXW(r (const pt of chartHist) { maxRate = Math.max(maxRate, pt.d || 0, pt.p || 0); }
+  for (const pt of chartHist) { maxRate = Math.max(maxRate, pt.d || 0, pt.p || 0); }
   maxRate = Math.ceil(maxRate * 1.15 / 25) * 25;
 
   ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
@@ -3132,7 +3115,8 @@ function drawRateChart() {
     ctx.textAlign = "left"; ctx.fillText(Math.round(100 * (1 - i / 4)) + "%", padL + plotW + 5, y + 3);
   }
   const n = chartHist.length;
-  const xAt = i => padL + (n > 1 ? (i / (MAX_CHART_PTS - 1)) * plotW : plotW);
+  c)VXW";
+    static constexpr std::string_view kPart22 = R"VXW(onst xAt = i => padL + (n > 1 ? (i / (MAX_CHART_PTS - 1)) * plotW : plotW);
   // Align points to right edge of timeline.
   const xIdx = i => padL + plotW - ((n - 1 - i) / (MAX_CHART_PTS - 1)) * plotW;
 
@@ -3287,8 +3271,7 @@ async function loadReqDetail() {
       const local = localRequests.find(x => x.id === reqSelected.id);
       if (local) {
         d = {
-          id: local.id, path: local.path, model: local.model, stre)VXW";
-    static constexpr std::string_view kPart23 = R"VXW(am: local.stream, started_at: local.started_at,
+          id: local.id, path: local.path, model: local.model, stream: local.stream, started_at: local.started_at,
           state: local.state, http_status: local.http_status, wallclock_s: local.wallclock_s,
           usage: local.usage, timings: local.timings, error: local.error || null,
           input: local._input || "", output: local._output || "", reasoning: local._reasoning || "",
@@ -3305,7 +3288,8 @@ async function loadReqDetail() {
       reqDetail._paintedPane = reqPane;
     }
   } catch (_) {}
-}
+})VXW";
+    static constexpr std::string_view kPart23 = R"VXW(
 
 function renderReqHeader() {
   const d = reqDetail;
@@ -3420,8 +3404,7 @@ async function loadOrSwapModel(id) {
   renderModels();
   try {
     const r = await apiFetch("/v1/models/load", { method: "POST", body: JSON.stringify({ model: id }) });
-    const body = await r.json().)VXW";
-    static constexpr std::string_view kPart24 = R"VXW(catch(() => ({}));
+    const body = await r.json().catch(() => ({}));
     if (r.ok && (body.status === "loaded" || body.loaded === true || body.model)) {
       toast("success", t("toast.loadOk"), id, 5000);
       selectedModelId = id;
@@ -3439,7 +3422,8 @@ async function loadOrSwapModel(id) {
     modelOpBusy = false;
     loadedModels.clear();
     await loadHealth();
-    await loadPropsAndModels(true);
+    await loadPropsAndModels(true);)VXW";
+    static constexpr std::string_view kPart24 = R"VXW(
     await pollDashboard(true);
     renderModelSelect();
     renderModels();
@@ -3584,8 +3568,7 @@ function resetDrawerToServerDefaults() {
 
 // ------------------------------------------------------------------ Export / Import chats
 function chatToMarkdown(c) {
-  const lines = ["# " + chatTitle(c), "", `Model: ${c.model || (health && health.model) || ""} · )VXW";
-    static constexpr std::string_view kPart25 = R"VXW(${new Date(c.updatedAt).toLocaleString()}`, ""];
+  const lines = ["# " + chatTitle(c), "", `Model: ${c.model || (health && health.model) || ""} · ${new Date(c.updatedAt).toLocaleString()}`, ""];
   for (const m of effectiveMessages(c)) {
     if (m.role === "user") {
       lines.push("## User", "");
@@ -3604,7 +3587,8 @@ function chatToMarkdown(c) {
 
 async function importChatsFromFiles(fileList) {
   const files = Array.from(fileList || []);
-  for (const f of files) {
+  fo)VXW";
+    static constexpr std::string_view kPart25 = R"VXW(r (const f of files) {
     try {
       const txt = await f.text();
       let toImport = [];
@@ -3646,13 +3630,9 @@ async function importChatsFromFiles(fileList) {
 // ------------------------------------------------------------------ Boot & event wiring
 function wireEvents() {
   document.querySelectorAll(".st-tab[data-tab]").forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
+  $("open-api-monitor-btn").onclick = () => setTab("requests");
+  $("req-back-monitor-btn").onclick = () => setTab("monitor");
   $("brand-link").onclick = e => { e.preventDefault(); setTab("chat"); };
-  $("theme-btn").onclick = () => {
-    const curDark = document.documentElement.dataset.theme === "dark";
-    setTheme(curDark ? "light" : "dark");
-    renderAbout();
-  };
-  $("lang-select").onchange = e => setLang(e.target.value);
   $("theme-seg").onclick = e => { const b = e.target.closest("button[data-v]"); if (b) { setTheme(b.dataset.v); renderAbout(); } };
   $("lang-seg").onclick = e => { const b = e.target.closest("button[data-v]"); if (b) setLang(b.dataset.v); };
 
@@ -3666,7 +3646,6 @@ function wireEvents() {
 
   // Chat
   $("new-chat-btn").onclick = newChat;
-  $("new-chat-btn-2").onclick = newChat;
   $("sidebar-search").oninput = renderSidebar;
   $("sidebar-toggle").onclick = () => {
     const sb = $("sidebar");
@@ -3758,8 +3737,7 @@ function wireEvents() {
   document.querySelectorAll(".md-body").forEach(el => {
     el.addEventListener("click", e => {
       const btn = e.target.closest(".code-copy");
-      if (btn && btn.dataset.code) { copyText(decodeUR)VXW";
-    static constexpr std::string_view kPart26 = R"VXW(IComponent(btn.dataset.code)); btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy"; }, 1200); }
+      if (btn && btn.dataset.code) { copyText(decodeURIComponent(btn.dataset.code)); btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy"; }, 1200); }
     });
   });
   // Delegate code copy on #chat (containers are re-created).
@@ -3782,7 +3760,8 @@ function wireEvents() {
   };
 
   // Requests
-  $("req-filter").onchange = renderReqList;
+  $("req-filte)VXW";
+    static constexpr std::string_view kPart26 = R"VXW(r").onchange = renderReqList;
   $("req-search").oninput = renderReqList;
   $("close-detail").onclick = closeReqDetail;
   $("req-back-btn").onclick = closeReqDetail;
@@ -3929,7 +3908,7 @@ initApp();
         kPart26
     };
     std::string out;
-    out.reserve(200343);
+    out.reserve(199461);
     for (const auto part : kParts) out.append(part);
     return out;
   }();

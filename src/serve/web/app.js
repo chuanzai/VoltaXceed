@@ -418,29 +418,32 @@ async function fetchLegacySnapshot() {
 // ------------------------------------------------------------------ Tabs & routing
 let currentTab = "chat";
 function setTab(tab, pushHash = true) {
-  const valid = ["chat", "monitor", "requests", "models", "about"];
+  const valid = ["chat", "monitor", "requests", "about"];
+  if (tab === "models") tab = "about";
   if (!valid.includes(tab)) tab = "chat";
   currentTab = tab;
-  document.querySelectorAll(".st-tab[data-tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
-  for (const v of valid) {
+  // Top bar mirrors Strata (Chat / Monitor / About): API Monitor is a sub-page under Monitor.
+  const navTab = tab === "requests" ? "monitor" : tab;
+  document.querySelectorAll(".st-tab[data-tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === navTab)));
+  for (const v of ["chat", "monitor", "requests", "about"]) {
     const el = $("view-" + v);
     if (el) el.hidden = v !== tab;
   }
   if (pushHash) {
-    const targetHash = "#" + tab;
+    const targetHash = tab === "chat" ? "/" : ("#" + tab);
     if (location.hash !== targetHash) history.replaceState(null, "", targetHash);
   }
   if (tab === "monitor") { pollDashboard(true).then(() => drawRateChart()); refreshRequests(); }
   if (tab === "requests") { refreshRequests(); }
-  if (tab === "models") { loadPropsAndModels(true); renderModels(); }
-  if (tab === "about") { loadPropsAndModels(false); renderAbout(); }
+  if (tab === "about") { loadPropsAndModels(true).then(() => renderModels()); renderModels(); renderAbout(); }
   if (tab === "chat") { renderChat(); renderModelSelect(); }
 }
 function initialRoute() {
   const p = location.pathname;
   const h = (location.hash || "").replace(/^#/, "");
-  if (p === "/monitor" || p === "/monitor.html" || h === "monitor-page") return "requests";
-  if (["chat", "monitor", "requests", "models", "about"].includes(h)) return h;
+  if (p === "/monitor" || p === "/monitor.html" || h === "monitor-page" || h === "requests") return "requests";
+  if (h === "models") return "about";
+  if (["chat", "monitor", "about"].includes(h)) return h;
   return "chat";
 }
 
@@ -1981,13 +1984,9 @@ async function importChatsFromFiles(fileList) {
 // ------------------------------------------------------------------ Boot & event wiring
 function wireEvents() {
   document.querySelectorAll(".st-tab[data-tab]").forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
+  $("open-api-monitor-btn").onclick = () => setTab("requests");
+  $("req-back-monitor-btn").onclick = () => setTab("monitor");
   $("brand-link").onclick = e => { e.preventDefault(); setTab("chat"); };
-  $("theme-btn").onclick = () => {
-    const curDark = document.documentElement.dataset.theme === "dark";
-    setTheme(curDark ? "light" : "dark");
-    renderAbout();
-  };
-  $("lang-select").onchange = e => setLang(e.target.value);
   $("theme-seg").onclick = e => { const b = e.target.closest("button[data-v]"); if (b) { setTheme(b.dataset.v); renderAbout(); } };
   $("lang-seg").onclick = e => { const b = e.target.closest("button[data-v]"); if (b) setLang(b.dataset.v); };
 
@@ -2001,7 +2000,6 @@ function wireEvents() {
 
   // Chat
   $("new-chat-btn").onclick = newChat;
-  $("new-chat-btn-2").onclick = newChat;
   $("sidebar-search").oninput = renderSidebar;
   $("sidebar-toggle").onclick = () => {
     const sb = $("sidebar");
