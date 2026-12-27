@@ -1,0 +1,68 @@
+/* Design tokens adapted from Strata's serve/web/tokens.css (MIT). Zero external fonts or network requests. */
+:root {
+  --st-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", Roboto, sans-serif;
+  --st-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+  --st-fs-xs: 12px; --st-fs-sm: 13px; --st-fs-md: 14px; --st-fs-base: 15px;
+  --st-fs-lg: 18px; --st-fs-xl: 24px; --st-fs-stat: 30px;
+  --st-ease: cubic-bezier(.2, .7, .2, 1);
+  --st-dur: 160ms;
+  --st-r-sm: 8px; --st-r-md: 11px; --st-r-lg: 16px; --st-r-pill: 9999px;
+
+  --st-bg: #f7f8f7;
+  --st-surface: #ffffff;
+  --st-surface-2: #f1f3f3;
+  --st-surface-3: #e8ebeb;
+  --st-line: #dfe2e2;
+  --st-line-soft: #eceeef;
+  --st-ink: #191b1d;
+  --st-ink-soft: #303436;
+  --st-ink-muted: #646a70;
+
+  --st-accent: #10b981;
+  --st-accent-hover: #0d9668;
+  --st-accent-ink: #ffffff;
+  --st-accent-tint: #ecfdf5;
+  --st-accent-text: #087352;
+  --st-focus: #5272bd;
+
+  --st-info: #0f97ff; --st-info-tint: #e8f4ff; --st-info-text: #0668c2;
+  --st-warn: #e39b0b; --st-warn-tint: #fff6e0; --st-warn-text: #8a5a00;
+  --st-danger: #e0283f; --st-danger-tint: #fdecee; --st-danger-text: #b01a2e;
+
+  --st-code-bg: #1b1f23; --st-code-ink: #e6e9ec; --st-code-bar: #262b30;
+
+  --st-sh-card: 0 1px 2px rgb(20 30 35 / .035);
+  --st-sh-bar: 0 1px 3px rgb(20 30 35 / .05), 0 6px 24px rgb(20 30 35 / .04);
+  --st-sh-pop: 0 16px 48px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --st-bg: #121415;
+  --st-surface: #1b1d1f;
+  --st-surface-2: #26292b;
+  --st-surface-3: #2f3336;
+  --st-line: #333639;
+  --st-line-soft: #2a2d30;
+  --st-ink: #ebeded;
+  --st-ink-soft: #c7cdd3;
+  --st-ink-muted: #9aa0a6;
+
+  --st-accent: #42c49a;
+  --st-accent-hover: #52d4a9;
+  --st-accent-ink: #052e20;
+  --st-accent-tint: rgba(52, 211, 153, .12);
+  --st-accent-text: #52d4a9;
+  --st-focus: #94b4ff;
+
+  --st-info: #3aa9ff; --st-info-tint: rgba(58, 169, 255, .12); --st-info-text: #7cc4ff;
+  --st-warn: #f5b53d; --st-warn-tint: rgba(245, 181, 61, .12); --st-warn-text: #f8c96a;
+  --st-danger: #ff5a6e; --st-danger-tint: rgba(255, 90, 110, .12); --st-danger-text: #ff8a98;
+
+  --st-code-bg: #0e1012; --st-code-ink: #e6e9ec; --st-code-bar: #1a1d20;
+
+  --st-sh-card: 0 1px 2px rgba(0, 0, 0, .35);
+  --st-sh-bar: 0 5px 24px rgb(0 0 0 / .18), 0 1px 3px rgb(0 0 0 / .14);
+  --st-sh-pop: 0 16px 48px rgba(0, 0, 0, .6), 0 1px 3px rgba(0, 0, 0, .4);
+  color-scheme: dark;
+}

@@ -23,9 +23,12 @@
 #include "serve/ollama.h"
 #include "serve/openai.h"
 #include "serve/sha256.h"
+#include "serve/web_telemetry.h"
 #include "serve/webui_html.h"
 
 namespace vx::serve {
+
+using Json = nlohmann::json;
 
 bool is_loopback(const std::string& host) {
   std::string h;
@@ -250,6 +253,10 @@ struct HttpServer::Impl {
   int bound = 0;
   std::mutex log_mu;
   std::ofstream log;
+  HardwareMonitor hw_mon;
+  LiveRateTracker live_rates;
+  RequestRecorder req_rec{256};
+  const std::chrono::steady_clock::time_point started_at{std::chrono::steady_clock::now()};
 
   Impl(Api* a, const HttpConfig& cfg) : active_api(a), cancel_api(a), c(cfg) {
     if (a) a->set_response_store(resp_store);
@@ -351,16 +358,18 @@ struct HttpServer::Impl {
   // A streaming reply: SSE events pulled from the request's queue on this connection's thread. A failed write = the
   // client is gone: the queue is marked and the scheduler cancels the request at the next window boundary.
   static void stream(httplib::Response& res, const Api::Result& r, std::function<bool()> is_closed = {},
-                     std::shared_ptr<StreamLeaseGuard> sg = nullptr) {
+                     std::shared_ptr<StreamLeaseGuard> sg = nullptr, RequestRecorder* rec = nullptr,
+                     RequestRecorder::TracePtr trace = nullptr) {
     auto q = r.stream;
     auto idle_ticks = std::make_shared<int>(0);
+    auto stream_completed = std::make_shared<bool>(false);
     res.status = 200;
     res.set_header("Cache-Control", "no-cache");
     res.set_header("X-Accel-Buffering", "no");
     res.set_header("X-VX-Request", std::to_string(r.request));
     res.set_chunked_content_provider(
         "text/event-stream; charset=utf-8",
-        [q, idle_ticks, is_closed](size_t, httplib::DataSink& sink) {
+        [q, idle_ticks, is_closed, rec, trace, stream_completed](size_t, httplib::DataSink& sink) {
           std::string ev;
           bool timed_out = false;
           if (q->pop(ev, 200, timed_out)) {
@@ -383,6 +392,8 @@ struct HttpServer::Impl {
                 break;
               }
             }
+            if (done) *stream_completed = true;
+            if (rec && trace) rec->observe_sse(trace, batch);
             if (!sink.write(batch.data(), batch.size())) {
               q->client_gone();
               return false;
@@ -408,7 +419,8 @@ struct HttpServer::Impl {
           }
           return true;
         },
-        [q, sg](bool success) {
+        [q, sg, rec, trace, stream_completed](bool success) {
+          if (rec && trace) rec->finish(trace, 200, success && *stream_completed, "");
           if (!success) q->client_gone();
           if (sg) sg->release();
         });
@@ -709,6 +721,7 @@ struct HttpServer::Impl {
       // and Ollama version probe (GET /api/version, matching Dense parity) before authentication.
       const bool is_webui_shell = (req.method == "GET" || req.method == "HEAD") &&
                                   (req.path == "/ui" || req.path == "/index.html" ||
+                                   req.path == "/monitor" || req.path == "/monitor.html" ||
                                    (req.path == "/" && accepts_html(req)));
       const bool is_version_probe = (req.method == "GET" || req.method == "HEAD") && req.path == "/api/version";
       if (!c.api_key.empty() && !is_webui_shell && !is_version_probe) {
@@ -933,8 +946,13 @@ struct HttpServer::Impl {
           r = chat ? lease.api->chat(req.body, is_closed) : lease.api->completions(req.body, is_closed);
           if (r.stream) sg = std::make_shared<StreamLeaseGuard>(std::move(lease));
         }
-        if (r.stream) stream(res, r, is_closed, std::move(sg));
-        else reply(res, r.reply);
+        const std::string path = chat ? "/v1/chat/completions" : "/v1/completions";
+        RequestRecorder::TracePtr trace = req_rec.begin(path, "", r.stream != nullptr, req.body);
+        if (r.stream) stream(res, r, is_closed, std::move(sg), &req_rec, trace);
+        else {
+          reply(res, r.reply);
+          req_rec.finish(trace, r.reply.status, r.reply.status < 400, r.reply.body);
+        }
       };
     };
     svr.Get("/", [](const httplib::Request& req, httplib::Response& res) {
@@ -952,6 +970,16 @@ struct HttpServer::Impl {
     });
     svr.Get("/index.html", [](const httplib::Request&, httplib::Response& res) {
       res.status = 200;
+      res.set_content(webui_playground_html(), "text/html; charset=utf-8");
+    });
+    svr.Get("/monitor", [](const httplib::Request&, httplib::Response& res) {
+      res.status = 200;
+      res.set_header("Cache-Control", "no-cache");
+      res.set_content(webui_playground_html(), "text/html; charset=utf-8");
+    });
+    svr.Get("/monitor.html", [](const httplib::Request&, httplib::Response& res) {
+      res.status = 200;
+      res.set_header("Cache-Control", "no-cache");
       res.set_content(webui_playground_html(), "text/html; charset=utf-8");
     });
     svr.Post("/v1/chat/completions", post_gen(true));
@@ -1209,6 +1237,122 @@ struct HttpServer::Impl {
     };
     svr.Get("/health", handle_health);
     svr.Get("/v1/health", handle_health);
+
+    // Aggregated telemetry snapshot for the Strata-style Monitor / About / Models views. One request per tick
+    // returns health + status + slots + props + catalog models + smoothed live rates + NVML/RAM/CPU hardware.
+    svr.Get("/api/dashboard", [this, handle_health](const httplib::Request& req, httplib::Response& res) {
+      httplib::Response htmp;
+      handle_health(req, htmp);
+      Json health_j = Json::parse(htmp.body, nullptr, false);
+      if (!health_j.is_object()) health_j = Json{{"status", "unavailable"}, {"loaded", false}};
+
+      Json status_j = Json::object(), slots_j = Json::array(), props_j = Json::object(), models_j = Json::object();
+      bool is_loading = false, is_swapping = false;
+      std::string pending;
+      {
+        std::lock_guard lk(state_mu);
+        is_loading = loading;
+        is_swapping = swapping;
+        pending = pending_model;
+      }
+      auto lease = acquire_api(/*allow_during_drain=*/false, nullptr, /*exempt_overload=*/true);
+      if (lease) {
+        const HttpReply sr = lease.api->status();
+        const HttpReply pr = lease.api->props();
+        status_j = Json::parse(sr.body, nullptr, false);
+        if (!status_j.is_object()) status_j = Json::object();
+        props_j = Json::parse(pr.body, nullptr, false);
+        if (!props_j.is_object()) props_j = Json::object();
+        slots_j = Json::parse(lease.api->slots().body, nullptr, false);
+        if (!slots_j.is_array()) slots_j = Json::array();
+
+        std::vector<HttpModelEntry> cat_copy;
+        {
+          std::lock_guard lk(state_mu);
+          cat_copy = catalog;
+        }
+        if (cat_copy.empty()) {
+          models_j = Json::parse(lease.api->models().body, nullptr, false);
+          if (!models_j.is_object()) models_j = Json{{"object", "list"}, {"data", Json::array()}};
+        } else {
+          const std::string active_id = lease.api->model_id();
+          Json arr = Json::array();
+          for (const auto& entry : cat_copy) {
+            const bool is_loaded = entry.id == active_id;
+            Json obj = {{"id", entry.id}, {"object", "model"}, {"loaded", is_loaded}};
+            const int ctx_len = is_loaded ? health_j.value("max_context", entry.meta.context_length)
+                                          : entry.meta.context_length;
+            if (ctx_len > 0) {
+              obj["context_length"] = ctx_len;
+              obj["max_model_len"] = ctx_len;
+            }
+            arr.push_back(std::move(obj));
+          }
+          models_j = Json{{"object", "list"}, {"data", std::move(arr)}};
+        }
+      } else {
+        std::vector<HttpModelEntry> cat_copy;
+        {
+          std::lock_guard lk(state_mu);
+          cat_copy = catalog;
+        }
+        Json arr = Json::array();
+        for (const auto& entry : cat_copy) {
+          Json obj = {{"id", entry.id}, {"object", "model"}, {"loaded", false}};
+          if (entry.meta.context_length > 0) {
+            obj["context_length"] = entry.meta.context_length;
+            obj["max_model_len"] = entry.meta.context_length;
+          }
+          arr.push_back(std::move(obj));
+        }
+        models_j = Json{{"object", "list"}, {"data", std::move(arr)}};
+      }
+      // Fallback model id into health when loading/unloaded.
+      if (!health_j.contains("model") || health_j["model"].empty()) {
+        if (!pending.empty()) health_j["model"] = pending;
+      }
+
+      Json out = {
+          {"ts", std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count()},
+          {"uptime_s", std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count()},
+          {"loading", is_loading},
+          {"swapping", is_swapping},
+          {"live", live_rates.compute(health_j, status_j, slots_j, is_loading, is_swapping)},
+          {"health", std::move(health_j)},
+          {"status", std::move(status_j)},
+          {"slots", std::move(slots_j)},
+          {"props", std::move(props_j)},
+          {"models", std::move(models_j)},
+          {"hardware", hw_mon.sample()},
+      };
+      res.status = 200;
+      res.set_header("Cache-Control", "no-store");
+      res.set_content(out.dump(-1, ' ', false, Json::error_handler_t::replace), "application/json");
+    });
+
+    // Request history for the API Monitor view (same shape as Strata's /api/requests).
+    svr.Get("/api/requests", [this](const httplib::Request& req, httplib::Response& res) {
+      res.set_header("Cache-Control", "no-store");
+      if (req.has_param("id")) {
+        Json d = req_rec.detail_json(req.get_param_value("id"));
+        if (d.is_null() || d.empty()) {
+          reply(res, HttpReply{404, "application/json", R"({"error":{"message":"request not found","type":"invalid_request_error"}})"});
+          return;
+        }
+        reply(res, HttpReply{200, "application/json", d.dump(-1, ' ', false, Json::error_handler_t::replace)});
+        return;
+      }
+      bool loaded = false;
+      {
+        std::lock_guard lk(state_mu);
+        loaded = active_api != nullptr;
+      }
+      reply(res, HttpReply{200, "application/json", req_rec.list_json(loaded).dump(-1, ' ', false, Json::error_handler_t::replace)});
+    });
+    svr.Post("/api/requests/clear", [this](const httplib::Request&, httplib::Response& res) {
+      const size_t n = req_rec.clear_finished();
+      reply(res, HttpReply{200, "application/json", Json{{"cleared", n}}.dump()});
+    });
     svr.Post("/v1/cancel", [this](const httplib::Request& req, httplib::Response& res) {
       auto lease = acquire_api(/*allow_during_drain=*/true, nullptr, /*exempt_overload=*/true);
       reply(res, lease ? lease.api->cancel(req.body) : unavailable_reply(false));

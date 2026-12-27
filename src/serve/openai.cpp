@@ -5860,7 +5860,10 @@ HttpReply Api::status() const {
   j["faulted"] = faulted;
   if (faulted) j["fault_error"] = impl_->s.backend_fault_message();
   j["backend"] = {{"name", bi.name}, {"mode", bi.mode}, {"slots", bi.max_slots}, {"context", bi.max_context}, {"rows", bi.max_rows},
-                  {"device_sampler", bi.device_sampler}, {"drafter", bi.drafter}, {"lossy", bi.lossy}, {"faulted", faulted}};
+                  {"device_sampler", bi.device_sampler}, {"drafter", bi.drafter}, {"lossy", bi.lossy}, {"faulted", faulted},
+                  {"offloading", bi.offloading}, {"expert_residency", bi.expert_residency}, {"tp_ep", bi.tp_ep},
+                  {"radix_cache", bi.radix_cache}, {"kv_mode", bi.kv_mode ? kv_mode_name(*bi.kv_mode) : "fp16"},
+                  {"auto_draft_nodes", bi.auto_draft_nodes}};
   j["scheduler"] = {{"submitted", st.submitted}, {"finished", st.finished}, {"cancelled", st.cancelled}, {"errors", st.errors},
                     {"queued", st.queued}, {"active", st.active}, {"parked", st.parked}, {"snapshots", st.snapshots_held},
                     {"windows", st.windows}, {"decode_rows", st.decode_rows}, {"prefill_calls", st.prefill_calls},

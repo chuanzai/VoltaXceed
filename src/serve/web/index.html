@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="generator" content="CUDAXceed WebUI">
+<title>VoltaXceed WebUI</title>
+<script>
+// Apply theme before first paint (no flash).
+(function () {
+  let pref = "system";
+  try { pref = localStorage.getItem("vx_theme") || localStorage.getItem("cx_theme") || "system"; } catch (_) {}
+  const dark = pref === "dark" || (pref !== "light" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.documentElement.dataset.themePref = pref;
+})();
+</script>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<!--__SPRITE__-->
+<header class="st-header">
+  <a class="st-header__brand" href="#chat" id="brand-link" title="VoltaXceed">
+    <svg viewBox="0 0 48 48" width="30" height="30" aria-hidden="true">
+      <rect x="11" y="9" width="26" height="7" rx="3.5" fill="currentColor"/>
+      <rect x="5" y="20.5" width="38" height="7" rx="3.5" fill="#10b981"/>
+      <rect x="11" y="32" width="26" height="7" rx="3.5" fill="currentColor"/>
+    </svg>
+    <span>voltaxceed</span>
+    <span class="st-brand-badge">V100</span>
+  </a>
+  <nav class="st-tabs" role="tablist" aria-label="Views">
+    <button class="st-tab" role="tab" id="tab-btn-chat" data-tab="chat" aria-selected="true">
+      <svg class="st-icon st-icon--sm"><use href="#i-chat"/></svg><span data-i18n="tab.chat">对话</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-monitor" data-tab="monitor" aria-selected="false">
+      <svg class="st-icon st-icon--sm"><use href="#i-activity"/></svg><span data-i18n="tab.monitor">监控</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-requests" data-tab="requests" aria-selected="false">
+      <svg class="st-icon st-icon--sm"><use href="#i-requests"/></svg><span data-i18n="tab.requests">请求</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-models" data-tab="models" aria-selected="false">
+      <svg class="st-icon st-icon--sm"><use href="#i-models"/></svg><span data-i18n="tab.models">模型</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-about" data-tab="about" aria-selected="false">
+      <svg class="st-icon st-icon--sm"><use href="#i-info"/></svg><span data-i18n="tab.about">关于</span></button>
+  </nav>
+  <span class="spacer"></span>
+  <button type="button" class="st-btn st-btn--icon st-btn--sm" id="theme-btn" title="Theme / 主题">
+    <svg class="st-icon st-icon--sm"><use href="#i-moon" id="theme-icon-use"/></svg>
+  </button>
+  <select class="st-select" id="lang-select" aria-label="Language" style="width:92px;height:32px;font-size:12.5px">
+    <option value="zh">简体中文</option>
+    <option value="en">English</option>
+    <option value="ko">한국어</option>
+  </select>
+  <span class="st-pill" id="pill" data-state="connecting">
+    <span class="st-pill__dot"></span><span id="pill-text">Connecting…</span>
+  </span>
+</header>
+
+<div id="authBanner" class="banner" hidden role="alert">
+  <strong data-i18n="auth.title">需要 API Key</strong>
+  <span class="small" data-i18n="auth.hint">服务器开启了鉴权，请输入 API Key：</span>
+  <input class="st-input mono" type="password" id="auth-key-input" placeholder="API Key" autocomplete="off">
+  <button type="button" class="st-btn st-btn--primary st-btn--sm" id="auth-save-btn" data-i18n="auth.save">保存</button>
+</div>
+<div id="uiErrorBanner" class="banner" hidden role="status">
+  <span id="ui-error-text" style="flex:1;min-width:200px"></span>
+  <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="ui-error-close" aria-label="Close"><svg class="st-icon st-icon--sm"><use href="#i-x"/></svg></button>
+</div>
+<div id="storageWarnBanner" class="banner" hidden role="alert">
+  <span data-i18n="warn.storageFull">Browser storage is full — 部分聊天历史未能写入浏览器，建议导出重要会话。</span>
+</div>
+
+<main>
+  <!-- ============================ Chat ============================ -->
+  <section class="view view--chat" id="view-chat" role="tabpanel">
+    <div class="chat-layout">
+      <aside class="chat-sidebar" id="sidebar" aria-label="Chats">
+        <div class="sidebar-head">
+          <button type="button" class="st-btn st-btn--sm st-btn--primary" id="new-chat-btn">
+            <svg class="st-icon st-icon--sm"><use href="#i-plus"/></svg><span data-i18n="chat.new">新对话</span>
+          </button>
+          <span class="spacer"></span>
+          <button type="button" class="st-btn st-btn--icon st-btn--sm" id="import-chat-btn" title="Import .md / .json" data-i18n-title="chat.import">
+            <svg class="st-icon st-icon--sm"><use href="#i-upload"/></svg></button>
+          <input type="file" id="import-chat-file" accept=".json,.md,.markdown,.txt" multiple hidden>
+          <button type="button" class="st-btn st-btn--icon st-btn--sm" id="sidebar-collapse-btn" title="Collapse" data-i18n-title="chat.hideList">
+            <svg class="st-icon st-icon--sm"><use href="#i-panel"/></svg></button>
+        </div>
+        <input class="st-input" type="search" id="sidebar-search" placeholder="搜索会话…" data-i18n-placeholder="chat.search">
+        <div class="sidebar-list" id="sidebar-list"></div>
+      </aside>
+      <div class="chat-main">
+        <div class="chat-top">
+          <button type="button" class="st-btn st-btn--icon st-btn--sm" id="sidebar-toggle" title="Toggle chat list">
+            <svg class="st-icon st-icon--sm"><use href="#i-panel"/></svg></button>
+          <div class="model-pick">
+            <select class="st-select" id="chat-model-select" aria-label="Model"></select>
+          </div>
+          <span class="ctx-chip" id="ctx-chip" title="Context usage">—</span>
+          <span class="spacer"></span>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="export-md-btn" title="Export Markdown">
+            <svg class="st-icon st-icon--sm"><use href="#i-download"/></svg><span data-i18n="chat.export">导出</span></button>
+          <button type="button" class="st-btn st-btn--icon st-btn--sm" id="delete-chat-btn" title="Delete chat" data-i18n-title="chat.delete">
+            <svg class="st-icon st-icon--sm"><use href="#i-trash"/></svg></button>
+        </div>
+        <div class="chat-scroll" id="chat-scroll">
+          <div class="chat-col" id="chat">
+            <div class="chat-empty" id="chat-empty">
+              <svg width="58" height="58" viewBox="0 0 48 48" aria-hidden="true">
+                <rect x="11" y="9" width="26" height="7" rx="3.5" fill="currentColor"/>
+                <rect x="5" y="20.5" width="38" height="7" rx="3.5" fill="#10b981"/>
+                <rect x="11" y="32" width="26" height="7" rx="3.5" fill="currentColor"/>
+              </svg>
+              <h1 data-i18n="chat.emptyTitle">今天想跑点什么？</h1>
+              <p class="muted" id="chat-empty-sub" style="margin:0"></p>
+              <div class="suggest-grid" id="suggest-grid"></div>
+            </div>
+          </div>
+        </div>
+        <div class="composer-wrap">
+          <div class="composer-inner">
+            <div id="editBanner" class="edit-banner" hidden>
+              <span style="flex:1" data-i18n="edit.banner">正在编辑历史消息，发送后将从这里重新生成（原分支保留）。</span>
+              <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="cancel-edit-btn" data-i18n="edit.cancel">取消</button>
+            </div>
+            <form class="st-composer" id="composer">
+              <div class="attachments" id="attachments" hidden></div>
+              <textarea id="input" rows="1" placeholder="输入消息… (Enter 发送，Shift+Enter 换行)" data-i18n-placeholder="composer.placeholder" aria-label="Message"></textarea>
+              <div class="st-composer__bar">
+                <button type="button" class="st-btn st-btn--icon st-btn--sm st-btn--secondary" id="attach-btn" title="Attach image" data-i18n-title="composer.attach">
+                  <svg class="st-icon st-icon--sm"><use href="#i-image"/></svg></button>
+                <input type="file" id="file" accept="image/*" multiple hidden>
+                <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="sampling-btn">
+                  <svg class="st-icon st-icon--sm"><use href="#i-sliders"/></svg><span data-i18n="drawer.title">生成参数</span></button>
+                <button type="button" class="st-btn st-btn--icon st-btn--sm" id="new-chat-btn-2" title="New chat" data-i18n-title="chat.new">
+                  <svg class="st-icon st-icon--sm"><use href="#i-new-chat"/></svg></button>
+                <span class="spacer"></span>
+                <span class="muted small" id="composer-hint"></span>
+                <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>
+                  <svg class="st-icon st-icon--sm"><use href="#i-stop"/></svg><span data-i18n="composer.stop">停止</span></button>
+                <button type="submit" class="st-btn st-btn--primary" id="send-btn" disabled aria-label="Send">
+                  <svg class="st-icon st-icon--sm"><use href="#i-arrow-up"/></svg><span data-i18n="composer.send">发送</span></button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ Monitor ============================ -->
+  <section class="view view--monitor" id="view-monitor" role="tabpanel" hidden>
+    <div class="monitor">
+      <div class="monitor-head">
+        <h1 data-i18n="tab.monitor">监控</h1>
+        <div class="row">
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="monitor-refresh-btn">
+            <svg class="st-icon st-icon--sm"><use href="#i-refresh"/></svg><span data-i18n="mon.refresh">立即刷新</span></button>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="monitor-share-btn">
+            <svg class="st-icon st-icon--sm"><use href="#i-share"/></svg><span data-i18n="mon.share">导出快照</span></button>
+        </div>
+      </div>
+      <p class="monitor-note" id="monitor-age">Connecting…</p>
+
+      <div class="st-card state-card">
+        <div class="row" style="margin-bottom:10px">
+          <div class="badges" id="state-badges"></div>
+        </div>
+        <div class="state-card__row">
+          <span id="state-label">—</span>
+          <span class="muted small" id="state-detail"></span>
+        </div>
+        <div class="st-progress" id="state-progress" hidden><div class="st-progress__bar" id="state-bar"></div></div>
+      </div>
+
+      <div class="metrics" id="metrics"></div>
+
+      <div class="st-card" style="margin-bottom:14px">
+        <div class="card-pad" style="padding-bottom:0">
+          <h2 class="card-title" style="margin-bottom:6px"><svg class="st-icon st-icon--sm"><use href="#i-activity"/></svg><span data-i18n="mon.trend">实时速率与负载趋势</span></h2>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="rateChart" height="170"></canvas>
+          <div class="legend">
+            <span><i style="background:#42c49a"></i>Decode tok/s</span>
+            <span><i style="background:#3aa9ff"></i>Prefill tok/s</span>
+            <span><i style="background:#f5b53d"></i>GPU %</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mon-grid-2">
+        <div class="st-card card-pad">
+          <h2 class="card-title"><svg class="st-icon st-icon--sm"><use href="#i-experts"/></svg><span data-i18n="mon.tier">MoE 专家驻留与三层卸载</span></h2>
+          <div class="kv-list" id="tier-stats"></div>
+          <div id="gpu-list" style="margin-top:12px"></div>
+        </div>
+        <div class="st-card card-pad">
+          <h2 class="card-title"><svg class="st-icon st-icon--sm"><use href="#i-layers"/></svg><span data-i18n="mon.cache">前缀缓存与调度统计</span></h2>
+          <div class="kv-list" id="cache-stats"></div>
+        </div>
+      </div>
+
+      <div class="st-card">
+        <div class="card-pad" style="padding-bottom:10px"><h2 class="card-title" style="margin:0">Slots · 并发槽位</h2></div>
+        <div class="table-wrap">
+          <table class="st-table">
+            <thead><tr><th>Slot</th><th>State</th><th>KV Used</th><th>Prompt / Fed</th><th>Decoded</th><th>Flags</th></tr></thead>
+            <tbody id="slots-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ Requests (API Monitor) ============================ -->
+  <section class="view view--requests" id="view-requests" role="tabpanel" hidden>
+    <div class="req-page">
+      <div class="monitor-head">
+        <h1 data-i18n="req.title">API 请求监控</h1>
+        <div class="row">
+          <span class="muted small" id="req-updated"></span>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="req-clear-btn" data-i18n="req.clear">清除已完成</button>
+        </div>
+      </div>
+      <div class="st-card req-cards">
+        <div class="metric-card">
+          <span class="metric-label" data-i18n="req.model">模型状态</span>
+          <div class="metric-value" id="req-loaded" style="font-size:24px">—</div>
+          <span class="metric-sub mono" id="req-model-name">—</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label" data-i18n="req.count">请求总数</span>
+          <div class="metric-value" id="req-count">0</div>
+          <span class="metric-sub" id="req-active">—</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label" data-i18n="req.avgSpeed">平均解码速度</span>
+          <div class="metric-value" id="req-speed">—</div>
+          <span class="metric-sub">tok/s</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label" data-i18n="req.lastWall">最近耗时</span>
+          <div class="metric-value" id="req-wall">—</div>
+          <span class="metric-sub" id="req-ttft"></span>
+        </div>
+      </div>
+      <div class="st-card">
+        <div class="req-bar">
+          <div class="req-filters">
+            <select class="st-select" id="req-filter" aria-label="Filter">
+              <option value="all" data-i18n="req.filterAll">全部状态</option>
+              <option value="active" data-i18n="req.filterActive">进行中</option>
+              <option value="completed" data-i18n="req.filterDone">已完成</option>
+              <option value="error" data-i18n="req.filterErr">错误</option>
+              <option value="disconnected" data-i18n="req.filterDisc">中断/取消</option>
+            </select>
+            <input class="st-input" type="search" id="req-search" placeholder="搜索 ID / 路径 / 模型…" data-i18n-placeholder="req.search">
+          </div>
+          <span class="muted small" id="req-count-note"></span>
+        </div>
+        <div class="req-workspace" id="req-workspace">
+          <div class="req-list" id="requests-list"></div>
+          <div class="req-detail" id="selection" hidden>
+            <div class="row wrap">
+              <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="req-back-btn" style="display:none">←</button>
+              <div style="flex:1;min-width:180px">
+                <div class="mono" id="detail-title" style="font-weight:600;font-size:14px"></div>
+                <div class="muted small" id="detail-time"></div>
+              </div>
+              <span class="tag" id="detail-status"></span>
+              <button type="button" class="st-btn st-btn--icon st-btn--sm" id="close-detail" title="Close"><svg class="st-icon st-icon--sm"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="facts">
+              <div class="fact"><span data-i18n="req.fWall">总耗时</span><b id="detail-wall">—</b></div>
+              <div class="fact"><span data-i18n="req.fFirst">首字延迟 TTFT</span><b id="detail-first">—</b></div>
+              <div class="fact"><span>Tokens (P / C)</span><b id="detail-tokens">—</b></div>
+              <div class="fact"><span data-i18n="req.avgSpeed">解码速度</span><b id="detail-speed">—</b></div>
+            </div>
+            <div id="detail-error" class="st-card" style="display:none;background:var(--st-danger-tint);color:var(--st-danger-text);padding:10px 14px;margin-bottom:12px;font-size:13px"></div>
+            <div class="row wrap" style="justify-content:space-between;margin-bottom:8px">
+              <div class="pane-tabs" role="tablist">
+                <button type="button" class="st-btn st-btn--sm" data-pane="input" aria-selected="true">Input</button>
+                <button type="button" class="st-btn st-btn--sm" data-pane="output" aria-selected="false">Output</button>
+                <button type="button" class="st-btn st-btn--sm" data-pane="reasoning" aria-selected="false">Reasoning</button>
+                <button type="button" class="st-btn st-btn--sm" data-pane="response" aria-selected="false">Raw JSON</button>
+              </div>
+              <div class="row" style="gap:8px">
+                <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="copy-detail-btn"><span data-i18n="common.copy">复制</span></button>
+              </div>
+            </div>
+            <p class="muted small" id="content-note" style="margin:0 0 8px"></p>
+            <pre class="pre-box" id="content"></pre>
+          </div>
+          <div class="req-detail" id="no-selection" style="display:grid;place-items:center;color:var(--st-ink-muted);text-align:center">
+            <div><p style="font-size:15px;margin:0 0 4px" data-i18n="req.noSel">选择左侧一条请求查看详情</p><p class="small muted" style="margin:0" data-i18n="req.noSelSub">显示输入、输出、推理过程与原始响应，以及 TTFT / tok/s 指标</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ Models ============================ -->
+  <section class="view view--models" id="view-models" role="tabpanel" hidden>
+    <div class="page-narrow">
+      <div class="monitor-head" style="margin-bottom:18px">
+        <h1 style="margin:0" data-i18n="tab.models">模型</h1>
+        <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="models-refresh-btn"><svg class="st-icon st-icon--sm"><use href="#i-refresh"/></svg><span data-i18n="mon.refresh">刷新</span></button>
+      </div>
+      <div class="st-card card-pad" style="margin-bottom:18px">
+        <h2 class="card-title"><svg class="st-icon st-icon--sm"><use href="#i-cpu"/></svg><span data-i18n="models.active">当前已加载模型</span></h2>
+        <div id="active-model-detail"></div>
+        <div class="row wrap" style="margin-top:14px">
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="sleep-btn" data-i18n="models.sleep">休眠 (Sleep)</button>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="wake-btn" data-i18n="models.wake">唤醒 (Wake)</button>
+          <span class="spacer"></span>
+          <button type="button" class="st-btn st-btn--secondary st-btn--sm st-btn--danger" id="unload-btn" data-i18n="models.unload">卸载模型</button>
+        </div>
+        <p class="muted small" id="models-op-status" style="margin:12px 0 0"></p>
+      </div>
+      <h2 class="card-title" style="font-size:16px;margin:0 0 10px" data-i18n="models.catalog">模型目录（Router Mode / 热切换）</h2>
+      <div id="models-list"></div>
+    </div>
+  </section>
+
+  <!-- ============================ About ============================ -->
+  <section class="view view--about" id="view-about" role="tabpanel" hidden>
+    <div class="page-narrow">
+      <h1 data-i18n="tab.about">关于与设置</h1>
+      <div class="about-grid">
+        <div class="st-card card-pad">
+          <h2 class="card-title" data-i18n="about.server">服务信息</h2>
+          <div class="kv-list" id="about-server-info" style="grid-template-columns:1fr"></div>
+          <div class="row" style="margin-top:12px">
+            <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="view-template-btn" data-i18n="about.template">查看 Chat Template</button>
+          </div>
+          <pre class="pre-box" id="template-box" hidden style="margin-top:10px;max-height:280px;color:var(--st-ink)"></pre>
+        </div>
+
+        <div class="st-card card-pad">
+          <h2 class="card-title" data-i18n="about.prefs">偏好与连接</h2>
+          <div class="field-row">
+            <label>API Key（保存在本浏览器 localStorage: cx_api_key）</label>
+            <div class="row">
+              <input type="password" class="st-input mono" id="about-api-key" autocomplete="off" placeholder="未设置">
+              <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="about-key-save" data-i18n="auth.save">保存</button>
+              <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="about-key-clear" data-i18n="about.clear">清除</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label data-i18n="about.theme">主题</label>
+            <div class="seg" id="theme-seg" role="radiogroup">
+              <button type="button" data-v="dark" role="radio" data-i18n="theme.dark">深色</button>
+              <button type="button" data-v="light" role="radio" data-i18n="theme.light">浅色</button>
+              <button type="button" data-v="system" role="radio" data-i18n="theme.system">跟随系统</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label data-i18n="about.lang">界面语言</label>
+            <div class="seg" id="lang-seg" role="radiogroup">
+              <button type="button" data-v="zh" role="radio">简体中文</button>
+              <button type="button" data-v="en" role="radio">English</button>
+              <button type="button" data-v="ko" role="radio">한국어</button>
+            </div>
+          </div>
+          <div class="toggle-row"><span data-i18n="about.showReason">默认展开推理过程</span><input type="checkbox" id="s-show-reason"></div>
+          <div class="toggle-row"><span data-i18n="about.enterSend">Enter 发送消息</span><input type="checkbox" id="s-enter-send"></div>
+        </div>
+
+        <div class="st-card card-pad" style="grid-column:1/-1">
+          <h2 class="card-title" data-i18n="about.api">兼容 API 与调用示例</h2>
+          <div class="table-wrap">
+            <table class="st-table">
+              <thead><tr><th>API</th><th>Endpoint</th><th>Notes</th></tr></thead>
+              <tbody>
+                <tr><td>OpenAI Chat</td><td class="mono">POST /v1/chat/completions</td><td class="muted small">SSE stream, reasoning_content, tool_calls, usage.vx</td></tr>
+                <tr><td>OpenAI Responses</td><td class="mono">POST /v1/responses</td><td class="muted small">Responses API</td></tr>
+                <tr><td>Anthropic</td><td class="mono">POST /v1/messages</td><td class="muted small">x-api-key / Bearer</td></tr>
+                <tr><td>Ollama</td><td class="mono">POST /api/chat</td><td class="muted small">/api/tags, /api/generate</td></tr>
+                <tr><td>Management</td><td class="mono">GET /health · /v1/status · /slots · /api/dashboard · /api/requests</td><td class="muted small">POST /v1/models/load · /v1/models/unload · /v1/sleep · /v1/wake · /v1/cancel</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="row" style="margin-top:12px;justify-content:space-between">
+            <span class="muted small mono" id="base-url-label"></span>
+            <button type="button" class="st-btn st-btn--secondary st-btn--sm" id="copy-curl-btn" data-i18n="common.copyCurl">复制 curl 示例</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="Generation settings">
+  <div class="drawer-head">
+    <span data-i18n="drawer.title">生成参数</span>
+    <button type="button" class="st-btn st-btn--icon st-btn--sm" id="drawer-close" title="Close"><svg class="st-icon st-icon--sm"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="drawer-body">
+    <div class="field-row">
+      <label data-i18n="drawer.system">System Prompt（每轮会话默认）</label>
+      <textarea class="st-input" id="s-system" rows="3" placeholder="You are a helpful assistant."></textarea>
+    </div>
+    <div class="field-row">
+      <label data-i18n="drawer.thinking">推理强度 reasoning_effort</label>
+      <div class="seg" id="s-thinking" role="radiogroup">
+        <button type="button" data-v="none" role="radio">Off</button>
+        <button type="button" data-v="low" role="radio">Low</button>
+        <button type="button" data-v="medium" role="radio">Med</button>
+        <button type="button" data-v="high" role="radio">High</button>
+      </div>
+    </div>
+    <div class="field-grid">
+      <div class="field-row"><label>Temperature</label><input class="st-input" type="number" step="0.05" min="0" max="2" id="s-temperature"></div>
+      <div class="field-row"><label>Top P</label><input class="st-input" type="number" step="0.01" min="0" max="1" id="s-top-p"></div>
+      <div class="field-row"><label>Top K</label><input class="st-input" type="number" step="1" min="0" id="s-top-k"></div>
+      <div class="field-row"><label>Min P</label><input class="st-input" type="number" step="0.01" min="0" max="1" id="s-min-p"></div>
+      <div class="field-row"><label>Repeat Penalty</label><input class="st-input" type="number" step="0.05" min="0" id="s-repeat-penalty"></div>
+      <div class="field-row"><label>Presence Penalty</label><input class="st-input" type="number" step="0.05" id="s-presence-penalty"></div>
+      <div class="field-row"><label>Frequency Penalty</label><input class="st-input" type="number" step="0.05" id="s-frequency-penalty"></div>
+      <div class="field-row"><label>Seed（留空随机）</label><input class="st-input" type="number" id="s-seed" placeholder="random"></div>
+    </div>
+    <div class="field-row">
+      <label>Max Tokens</label>
+      <input class="st-input" type="number" min="1" id="s-max-tokens">
+    </div>
+    <div class="field-row">
+      <label>Response Format</label>
+      <select class="st-select" id="s-format">
+        <option value="text">Text (默认)</option>
+        <option value="json_object">JSON Object</option>
+      </select>
+    </div>
+    <div class="field-row">
+      <div class="row" style="justify-content:space-between;align-items:center"><label style="margin:0">Tools JSON（可选，OpenAI tools 数组）</label><button type="button" class="st-btn st-btn--ghost st-btn--sm" id="s-tools-example">填入示例</button></div>
+      <textarea class="st-input mono" id="s-tools" rows="3" spellcheck="false" placeholder='[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]'></textarea>
+    </div>
+    <div class="toggle-row"><span data-i18n="drawer.stream">流式输出 (SSE)</span><input type="checkbox" id="s-stream" checked></div>
+    <div class="toggle-row"><span data-i18n="drawer.keepReason">历史中携带 reasoning_content</span><input type="checkbox" id="s-keep-reasoning"></div>
+  </div>
+  <div class="drawer-foot">
+    <button type="button" class="st-btn st-btn--ghost st-btn--sm" id="s-reset" data-i18n="drawer.reset">恢复服务端默认</button>
+    <span class="spacer"></span>
+    <button type="button" class="st-btn st-btn--primary st-btn--sm" id="drawer-ok" data-i18n="common.ok">完成</button>
+  </div>
+</aside>
+
+<div id="toasts" aria-live="polite"></div>
+<script>
+/*__JS__*/
+</script>
+</body>
+</html>
