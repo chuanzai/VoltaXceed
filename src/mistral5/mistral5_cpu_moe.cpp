@@ -1281,8 +1281,16 @@ inline void t4_reorder_x_avx2(int8_t* q) noexcept {
   _mm256_storeu_si256(reinterpret_cast<__m256i*>(q + 96), _mm256_permute2x128_si256(o0, o1, 0x31));
 }
 
+#if defined(_MSC_VER)
+#define VX_M5_FORCEINLINE __forceinline
+#define VX_M5_LAMBDA_FORCEINLINE
+#else
+#define VX_M5_FORCEINLINE __attribute__((always_inline)) inline
+#define VX_M5_LAMBDA_FORCEINLINE __attribute__((always_inline))
+#endif
+
 // Half a block (8 trellis words) -> 2x32 magnitudes with sign, before the per-word inversion `inv`.
-__attribute__((always_inline)) inline void t4_decode_half_avx2(__m256i w, __m256i& ev, __m256i& od, __m256i& inv) noexcept {
+VX_M5_FORCEINLINE void t4_decode_half_avx2(__m256i w, __m256i& ev, __m256i& od, __m256i& inv) noexcept {
   inv = _mm256_srai_epi32(_mm256_slli_epi32(w, 31), 31);
   const __m256i s = _mm256_srli_epi32(_mm256_xor_si256(w, inv), 1);
   const __m256i par = _mm256_mullo_epi32(_mm256_and_si256(s, _mm256_set1_epi32(0x01111111)), _mm256_set1_epi32(0x11111111));
@@ -1304,7 +1312,7 @@ __attribute__((always_inline)) inline void t4_decode_half_avx2(__m256i w, __m256
                           _mm256_blendv_epi8(_mm256_shuffle_epi8(t2, io), _mm256_shuffle_epi8(t3, io), sb0), sb1);
 }
 
-__attribute__((always_inline)) inline __m256i t4_dot32_avx2(__m256i q, __m256i aq, const int8_t* x) noexcept {
+VX_M5_FORCEINLINE __m256i t4_dot32_avx2(__m256i q, __m256i aq, const int8_t* x) noexcept {
   return _mm256_madd_epi16(
       _mm256_maddubs_epi16(aq, _mm256_sign_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(x)), q)),
       _mm256_set1_epi16(1));
@@ -1318,21 +1326,21 @@ inline __m256i t4_add4_avx2(__m256i x, __m256i y) noexcept {
 }
 
 // Eight horizontal int32 sums -> one vector, in order.
-__attribute__((always_inline)) inline __m256i t4_hsum8x8_avx2(const __m256i* a) noexcept {
+VX_M5_FORCEINLINE __m256i t4_hsum8x8_avx2(const __m256i* a) noexcept {
   const __m256i l = t4_add4_avx2(t4_add2_avx2(a[0], a[1]), t4_add2_avx2(a[2], a[3]));
   const __m256i h = t4_add4_avx2(t4_add2_avx2(a[4], a[5]), t4_add2_avx2(a[6], a[7]));
   return _mm256_add_epi32(_mm256_permute2x128_si256(l, h, 0x20), _mm256_permute2x128_si256(l, h, 0x31));
 }
 
-// Adds block `blk` of eight rows (row_bytes apart) times tn activation blocks to acc[cell][8 rows].
+// Adds block `blk` of eight rows (row_bytes apart) times active activation blocks to acc[cell][8 rows].
 // xq[c] / xd[c]: activation block and its scale. mask: cells that take part.
-template <int T>  // T = 1: one cell; T = 0: tn cells
-__attribute__((always_inline)) inline void t4_block_8rows_avx2(const uint8_t* blk, size_t row_bytes, size_t pf,
-                                                               const int8_t* const* xq, const float* xd, uint32_t mask,
-                                                               int tn, float (*acc)[8]) noexcept {
+template <int T>  // T = 1: one cell; T = 0: multi-cell
+VX_M5_FORCEINLINE void t4_block_8rows_avx2(const uint8_t* blk, size_t row_bytes, size_t pf,
+                                           const int8_t* const* xq, const float* xd, uint32_t mask,
+                                           float (*acc)[8]) noexcept {
   __m256i sum[T == 1 ? 1 : 32][8];
   __m128i dh = _mm_setzero_si128();
-  auto row = [&]<int I>() __attribute__((always_inline)) {
+  auto row = [&]<int I>() VX_M5_LAMBDA_FORCEINLINE {
     const uint8_t* p = blk + static_cast<size_t>(I) * row_bytes;
     _mm_prefetch(reinterpret_cast<const char*>(p + pf), _MM_HINT_T0);
     dh = _mm_insert_epi16(dh, rd16(p), I);
@@ -1369,7 +1377,7 @@ __attribute__((always_inline)) inline void t4_block_8rows_avx2(const uint8_t* bl
   row.template operator()<6>();
   row.template operator()<7>();
   const __m256 d = _mm256_mul_ps(_mm256_set1_ps(0.5f), _mm256_cvtph_ps(dh));
-  auto add_cell = [&](int c) __attribute__((always_inline)) {
+  auto add_cell = [&](int c) VX_M5_LAMBDA_FORCEINLINE {
     const __m256 v = _mm256_mul_ps(_mm256_cvtepi32_ps(t4_hsum8x8_avx2(sum[c])), _mm256_set1_ps(xd[c]));
     _mm256_storeu_ps(acc[c], _mm256_add_ps(_mm256_loadu_ps(acc[c]), _mm256_mul_ps(d, v)));
   };
@@ -1413,7 +1421,9 @@ inline void t4_block_8rows_multi_avx2(const uint8_t* blk, size_t row_bytes, size
         s2 = _mm256_madd_epi16(_mm256_maddubs_epi16(ax, _mm256_sign_epi8(q[g + 2][0], x)), w1);
         s3 = _mm256_madd_epi16(_mm256_maddubs_epi16(ax, _mm256_sign_epi8(q[g + 3][0], x)), w1);
       }
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC unroll 3
+#endif
       for (int j = 1; j < 4; ++j) {
         const __m256i x = _mm256_loadu_si256(xp + j), ax = _mm256_abs_epi8(x);
         s0 = _mm256_add_epi32(s0, _mm256_madd_epi16(_mm256_maddubs_epi16(ax, _mm256_sign_epi8(q[g][j], x)), w1));
@@ -1443,7 +1453,7 @@ void t4_up_blk128_avx2(const uint8_t* base, size_t row_bytes, int nb_lat, const 
         xq[c] = xq_ptrs[c] + b * 128;
         xd[c] = xd_ptrs[c][b];
       }
-      t4_block_8rows_avx2<T>(rows + static_cast<size_t>(b) * 66, row_bytes, 8 * row_bytes, xq, xd, mask, tn, acc);
+      t4_block_8rows_avx2<T>(rows + static_cast<size_t>(b) * 66, row_bytes, 8 * row_bytes, xq, xd, mask, acc);
     }
     for (int c = 0; c < tn; ++c) _mm256_storeu_ps(h_blk[c] + m, _mm256_load_ps(acc[c]));
   }
@@ -1467,7 +1477,7 @@ void t4_down_rows_avx2(const uint8_t* down_raw, size_t row_bytes, int d0, int d1
       }
       const uint8_t* blk = rows + static_cast<size_t>(b) * 66;
       if constexpr (T == 1) {
-        t4_block_8rows_avx2<T>(blk, row_bytes, 8 * row_bytes, xq, xd, nz_rmask[k], tn, acc);
+        t4_block_8rows_avx2<T>(blk, row_bytes, 8 * row_bytes, xq, xd, nz_rmask[k], acc);
       } else {
         t4_block_8rows_multi_avx2(blk, row_bytes, 8 * row_bytes, xq, xd, nz_rmask[k], acc);
       }
