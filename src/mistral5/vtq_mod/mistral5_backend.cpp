@@ -3151,6 +3151,9 @@ Mistral5Config parse_mistral5_config(const std::map<std::string, std::string>& o
     c.expert_vram_gb = cli::parse_strict_double(get_opt(norm, "expert-vram-gb"), "--expert-vram-gb");
     if (c.expert_vram_gb > 1e6) fail("mistral5: --expert-vram-gb {}: expected <= 1000000", c.expert_vram_gb);
   }
+  // --kv-ram / --kv-ram=1 / VX_KV_RAM=1: keep MQA K/V + scales in mapped pinned host RAM (DSA indexer keys stay in HBM).
+  // Default (auto) and explicit --kv-ram=0 keep the full KV pool in VRAM.
+  c.kv_ram = (plan::resolve_cli_kv_ram(norm) == KvRamPolicy::ForceOn);
   if (has_opt(norm, "vram-margin-gb")) {
     c.vram_margin_gb = cli::parse_strict_double(get_opt(norm, "vram-margin-gb"), "--vram-margin-gb");
     if (c.vram_margin_gb < 0.0 || c.vram_margin_gb > 1e6) {

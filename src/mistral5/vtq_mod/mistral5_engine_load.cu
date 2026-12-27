@@ -2554,17 +2554,17 @@ void Mistral5Engine::Impl::destroy_rank(RankCtx& Rk) {
 
   free_dev(reinterpret_cast<void*&>(Rk.d_gdp_S));
   free_dev(reinterpret_cast<void*&>(Rk.d_gdp_conv));
-  free_dev(Rk.d_kv_k);
-  free_dev(Rk.d_kv_v);
-  free_dev(reinterpret_cast<void*&>(Rk.d_kv_k_scale));
-  free_dev(reinterpret_cast<void*&>(Rk.d_kv_v_scale));
+  free_kv_ram(Rk.d_kv_k, Rk.h_kv_k);
+  free_kv_ram(Rk.d_kv_v, Rk.h_kv_v);
+  free_kv_ram(reinterpret_cast<void*&>(Rk.d_kv_k_scale), Rk.h_kv_k_scale);
+  free_kv_ram(reinterpret_cast<void*&>(Rk.d_kv_v_scale), Rk.h_kv_v_scale);
   free_dev(Rk.d_idx_k);
   free_dev(reinterpret_cast<void*&>(Rk.d_slot_h_final));
   free_dev(reinterpret_cast<void*&>(Rk.d_slot_h_mtp));
-  free_dev(Rk.d_mtp_kv_k);
-  free_dev(Rk.d_mtp_kv_v);
-  free_dev(reinterpret_cast<void*&>(Rk.d_mtp_kv_k_scale));
-  free_dev(reinterpret_cast<void*&>(Rk.d_mtp_kv_v_scale));
+  free_kv_ram(Rk.d_mtp_kv_k, Rk.h_mtp_kv_k);
+  free_kv_ram(Rk.d_mtp_kv_v, Rk.h_mtp_kv_v);
+  free_kv_ram(reinterpret_cast<void*&>(Rk.d_mtp_kv_k_scale), Rk.h_mtp_kv_k_scale);
+  free_kv_ram(reinterpret_cast<void*&>(Rk.d_mtp_kv_v_scale), Rk.h_mtp_kv_v_scale);
   free_dev(Rk.d_mtp_idx_k);
   for (auto& slot_binds : Rk.lora_slots) {
     for (auto& b : slot_binds) {
@@ -3541,12 +3541,25 @@ void Mistral5Engine::Impl::load_rank_dense_and_scratch(RankCtx& Rk, std::vector<
     VX_CK_ALLOC(cudaMalloc(&Rk.d_gdp_S, static_cast<size_t>(cfg.max_requests) * Rk.n_gdp_local * Rk.H_l * 64 * 128 * sizeof(float)));
     VX_CK_ALLOC(cudaMalloc(&Rk.d_gdp_conv, static_cast<size_t>(cfg.max_requests) * Rk.n_gdp_local * 3 * Rk.H_l * 704 * sizeof(float)));
   }
+  // --kv-ram: MQA K/V (+ scales, incl. MTP) go to zero-copy mapped pinned host RAM so their VRAM
+  // share stays available for experts / longer context. DSA indexer keys (d_idx_k / d_mtp_idx_k)
+  // stay in HBM because the top-k scorer scans them densely over the whole context every step.
+  const bool kv_to_ram = cfg.kv_ram;
+  Rk.kv_in_ram = kv_to_ram;
+  auto alloc_kv_pool = [&](void** dev_out, void** host_out, size_t bytes) {
+    if (kv_to_ram) {
+      VX_CK_ALLOC(cudaHostAlloc(host_out, bytes, cudaHostAllocPortable | cudaHostAllocMapped));
+      VX_CK(cudaHostGetDevicePointer(dev_out, *host_out, 0));
+    } else {
+      VX_CK_ALLOC(cudaMalloc(dev_out, bytes));
+    }
+  };
   if (Rk.n_mqa_local > 0) {
     const size_t n_toks = static_cast<size_t>(cfg.max_requests) * Rk.n_mqa_local * cfg.max_context;
-    VX_CK_ALLOC(cudaMalloc(&Rk.d_kv_k, n_toks * k_row_b));
-    VX_CK_ALLOC(cudaMalloc(&Rk.d_kv_v, n_toks * v_row_b));
-    if (ks_row_b > 0) VX_CK_ALLOC(cudaMalloc(&Rk.d_kv_k_scale, n_toks * ks_row_b));
-    if (vs_row_b > 0) VX_CK_ALLOC(cudaMalloc(&Rk.d_kv_v_scale, n_toks * vs_row_b));
+    alloc_kv_pool(&Rk.d_kv_k, &Rk.h_kv_k, n_toks * k_row_b);
+    alloc_kv_pool(&Rk.d_kv_v, &Rk.h_kv_v, n_toks * v_row_b);
+    if (ks_row_b > 0) alloc_kv_pool(reinterpret_cast<void**>(&Rk.d_kv_k_scale), &Rk.h_kv_k_scale, n_toks * ks_row_b);
+    if (vs_row_b > 0) alloc_kv_pool(reinterpret_cast<void**>(&Rk.d_kv_v_scale), &Rk.h_kv_v_scale, n_toks * vs_row_b);
     VX_CK_ALLOC(cudaMalloc(&Rk.d_idx_k, n_toks * 128 * idx_eb));
   }
   if (Rk.owns_head_and_mtp) {
@@ -3554,10 +3567,10 @@ void Mistral5Engine::Impl::load_rank_dense_and_scratch(RankCtx& Rk, std::vector<
     VX_CK_ALLOC(cudaMalloc(&Rk.d_slot_h_mtp, static_cast<size_t>(cfg.max_requests) * D * sizeof(float)));
     if (mtp_mf) {
       const size_t n_mtoks = static_cast<size_t>(cfg.max_requests) * cfg.max_context;
-      VX_CK_ALLOC(cudaMalloc(&Rk.d_mtp_kv_k, n_mtoks * k_row_b));
-      VX_CK_ALLOC(cudaMalloc(&Rk.d_mtp_kv_v, n_mtoks * v_row_b));
-      if (ks_row_b > 0) VX_CK_ALLOC(cudaMalloc(&Rk.d_mtp_kv_k_scale, n_mtoks * ks_row_b));
-      if (vs_row_b > 0) VX_CK_ALLOC(cudaMalloc(&Rk.d_mtp_kv_v_scale, n_mtoks * vs_row_b));
+      alloc_kv_pool(&Rk.d_mtp_kv_k, &Rk.h_mtp_kv_k, n_mtoks * k_row_b);
+      alloc_kv_pool(&Rk.d_mtp_kv_v, &Rk.h_mtp_kv_v, n_mtoks * v_row_b);
+      if (ks_row_b > 0) alloc_kv_pool(reinterpret_cast<void**>(&Rk.d_mtp_kv_k_scale), &Rk.h_mtp_kv_k_scale, n_mtoks * ks_row_b);
+      if (vs_row_b > 0) alloc_kv_pool(reinterpret_cast<void**>(&Rk.d_mtp_kv_v_scale), &Rk.h_mtp_kv_v_scale, n_mtoks * vs_row_b);
       VX_CK_ALLOC(cudaMalloc(&Rk.d_mtp_idx_k, n_mtoks * 128 * idx_eb));
     }
   }

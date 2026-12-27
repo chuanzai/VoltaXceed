@@ -1315,18 +1315,18 @@ int64_t Mistral5Engine::Impl::snapshot_slot(int slot) {
         VX_CK(cudaSetDevice(Rsrc.dev));
         const size_t tok_off = (static_cast<size_t>(slot) * Rsrc.n_mqa_local + lql) * cfg.max_context;
         VX_CK(cudaMemcpy(hs.kv_k.data() + static_cast<size_t>(ql) * per_l_k,
-                         static_cast<const uint8_t*>(Rsrc.d_kv_k) + tok_off * k_row_b, per_l_k, cudaMemcpyDeviceToHost));
+                         static_cast<const uint8_t*>(Rsrc.d_kv_k) + tok_off * k_row_b, per_l_k, cudaMemcpyDefault));
         VX_CK(cudaMemcpy(hs.kv_v.data() + static_cast<size_t>(ql) * per_l_v,
-                         static_cast<const uint8_t*>(Rsrc.d_kv_v) + tok_off * v_row_b, per_l_v, cudaMemcpyDeviceToHost));
+                         static_cast<const uint8_t*>(Rsrc.d_kv_v) + tok_off * v_row_b, per_l_v, cudaMemcpyDefault));
         if (ks_row_b > 0 && Rsrc.d_kv_k_scale) {
           VX_CK(cudaMemcpy(hs.kv_k_scale.data() + static_cast<size_t>(ql) * per_l_ks,
                            reinterpret_cast<const uint8_t*>(Rsrc.d_kv_k_scale) + tok_off * ks_row_b,
-                           per_l_ks, cudaMemcpyDeviceToHost));
+                           per_l_ks, cudaMemcpyDefault));
         }
         if (vs_row_b > 0 && Rsrc.d_kv_v_scale) {
           VX_CK(cudaMemcpy(hs.kv_v_scale.data() + static_cast<size_t>(ql) * per_l_vs,
                            reinterpret_cast<const uint8_t*>(Rsrc.d_kv_v_scale) + tok_off * vs_row_b,
-                           per_l_vs, cudaMemcpyDeviceToHost));
+                           per_l_vs, cudaMemcpyDefault));
         }
         VX_CK(cudaMemcpy(hs.idx_k.data() + static_cast<size_t>(ql) * per_l_ix,
                          static_cast<const uint8_t*>(Rsrc.d_idx_k) + tok_off * ix_row_b, per_l_ix, cudaMemcpyDeviceToHost));
@@ -1345,19 +1345,19 @@ int64_t Mistral5Engine::Impl::snapshot_slot(int slot) {
         if (vs_row_b > 0) hs.mtp_kv_v_scale.resize(mvs);
         hs.mtp_idx_k.resize(mix);
         const size_t tok_off = static_cast<size_t>(slot) * cfg.max_context;
-        VX_CK(cudaMemcpy(hs.mtp_kv_k.data(), static_cast<const uint8_t*>(RS1.d_mtp_kv_k) + tok_off * k_row_b, mk, cudaMemcpyDeviceToHost));
-        VX_CK(cudaMemcpy(hs.mtp_kv_v.data(), static_cast<const uint8_t*>(RS1.d_mtp_kv_v) + tok_off * v_row_b, mv, cudaMemcpyDeviceToHost));
+        VX_CK(cudaMemcpy(hs.mtp_kv_k.data(), static_cast<const uint8_t*>(RS1.d_mtp_kv_k) + tok_off * k_row_b, mk, cudaMemcpyDefault));
+        VX_CK(cudaMemcpy(hs.mtp_kv_v.data(), static_cast<const uint8_t*>(RS1.d_mtp_kv_v) + tok_off * v_row_b, mv, cudaMemcpyDefault));
         if (ks_row_b > 0 && RS1.d_mtp_kv_k_scale) {
           VX_CK(cudaMemcpy(hs.mtp_kv_k_scale.data(),
                            reinterpret_cast<const uint8_t*>(RS1.d_mtp_kv_k_scale) + tok_off * ks_row_b,
-                           mks, cudaMemcpyDeviceToHost));
+                           mks, cudaMemcpyDefault));
         }
         if (vs_row_b > 0 && RS1.d_mtp_kv_v_scale) {
           VX_CK(cudaMemcpy(hs.mtp_kv_v_scale.data(),
                            reinterpret_cast<const uint8_t*>(RS1.d_mtp_kv_v_scale) + tok_off * vs_row_b,
-                           mvs, cudaMemcpyDeviceToHost));
+                           mvs, cudaMemcpyDefault));
         }
-        VX_CK(cudaMemcpy(hs.mtp_idx_k.data(), static_cast<const uint8_t*>(RS1.d_mtp_idx_k) + tok_off * ix_row_b, mix, cudaMemcpyDeviceToHost));
+        VX_CK(cudaMemcpy(hs.mtp_idx_k.data(), static_cast<const uint8_t*>(RS1.d_mtp_idx_k) + tok_off * ix_row_b, mix, cudaMemcpyDefault));
       }
     }
   }
@@ -1407,42 +1407,42 @@ bool Mistral5Engine::Impl::restore_slot(int64_t snap_id, int slot) {
         const size_t tok_off = (static_cast<size_t>(slot) * Rk.n_mqa_local + lql) * cfg.max_context;
         VX_CK(cudaMemcpyAsync(static_cast<uint8_t*>(Rk.d_kv_k) + tok_off * k_row_b,
                               hs.kv_k.data() + static_cast<size_t>(ql) * per_l_k, per_l_k,
-                              cudaMemcpyHostToDevice, Rk.stream));
+                              cudaMemcpyDefault, Rk.stream));
         VX_CK(cudaMemcpyAsync(static_cast<uint8_t*>(Rk.d_kv_v) + tok_off * v_row_b,
                               hs.kv_v.data() + static_cast<size_t>(ql) * per_l_v, per_l_v,
-                              cudaMemcpyHostToDevice, Rk.stream));
+                              cudaMemcpyDefault, Rk.stream));
         if (ks_row_b > 0 && Rk.d_kv_k_scale && !hs.kv_k_scale.empty()) {
           VX_CK(cudaMemcpyAsync(reinterpret_cast<uint8_t*>(Rk.d_kv_k_scale) + tok_off * ks_row_b,
                                 hs.kv_k_scale.data() + static_cast<size_t>(ql) * per_l_ks, per_l_ks,
-                                cudaMemcpyHostToDevice, Rk.stream));
+                                cudaMemcpyDefault, Rk.stream));
         }
         if (vs_row_b > 0 && Rk.d_kv_v_scale && !hs.kv_v_scale.empty()) {
           VX_CK(cudaMemcpyAsync(reinterpret_cast<uint8_t*>(Rk.d_kv_v_scale) + tok_off * vs_row_b,
                                 hs.kv_v_scale.data() + static_cast<size_t>(ql) * per_l_vs, per_l_vs,
-                                cudaMemcpyHostToDevice, Rk.stream));
+                                cudaMemcpyDefault, Rk.stream));
         }
         VX_CK(cudaMemcpyAsync(static_cast<uint8_t*>(Rk.d_idx_k) + tok_off * ix_row_b,
                               hs.idx_k.data() + static_cast<size_t>(ql) * per_l_ix, per_l_ix,
-                              cudaMemcpyHostToDevice, Rk.stream));
+                              cudaMemcpyDefault, Rk.stream));
       }
       if (Rk.owns_head_and_mtp && mtp_mf && !hs.mtp_kv_k.empty()) {
         const size_t tok_off = static_cast<size_t>(slot) * cfg.max_context;
         VX_CK(cudaMemcpyAsync(static_cast<uint8_t*>(Rk.d_mtp_kv_k) + tok_off * k_row_b, hs.mtp_kv_k.data(), hs.mtp_kv_k.size(),
-                              cudaMemcpyHostToDevice, Rk.stream));
+                              cudaMemcpyDefault, Rk.stream));
         VX_CK(cudaMemcpyAsync(static_cast<uint8_t*>(Rk.d_mtp_kv_v) + tok_off * v_row_b, hs.mtp_kv_v.data(), hs.mtp_kv_v.size(),
-                              cudaMemcpyHostToDevice, Rk.stream));
+                              cudaMemcpyDefault, Rk.stream));
         if (ks_row_b > 0 && Rk.d_mtp_kv_k_scale && !hs.mtp_kv_k_scale.empty()) {
           VX_CK(cudaMemcpyAsync(reinterpret_cast<uint8_t*>(Rk.d_mtp_kv_k_scale) + tok_off * ks_row_b,
                                 hs.mtp_kv_k_scale.data(), hs.mtp_kv_k_scale.size(),
-                                cudaMemcpyHostToDevice, Rk.stream));
+                                cudaMemcpyDefault, Rk.stream));
         }
         if (vs_row_b > 0 && Rk.d_mtp_kv_v_scale && !hs.mtp_kv_v_scale.empty()) {
           VX_CK(cudaMemcpyAsync(reinterpret_cast<uint8_t*>(Rk.d_mtp_kv_v_scale) + tok_off * vs_row_b,
                                 hs.mtp_kv_v_scale.data(), hs.mtp_kv_v_scale.size(),
-                                cudaMemcpyHostToDevice, Rk.stream));
+                                cudaMemcpyDefault, Rk.stream));
         }
         VX_CK(cudaMemcpyAsync(static_cast<uint8_t*>(Rk.d_mtp_idx_k) + tok_off * ix_row_b, hs.mtp_idx_k.data(), hs.mtp_idx_k.size(),
-                              cudaMemcpyHostToDevice, Rk.stream));
+                              cudaMemcpyDefault, Rk.stream));
       }
     }
   }

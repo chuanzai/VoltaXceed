@@ -37,6 +37,7 @@ struct Mistral5Config {
   KvMode kv_mode = KvMode::F16;     // F16 (default), F32 (exact), Int8, or K16V8
   double expert_vram_gb = -1.0;     // < 0: auto-size per GPU from free VRAM minus margin
   double vram_margin_gb = 0.35;     // VRAM safety margin left free per GPU (lazy prefill scratch needs ~0.1 GB)
+  bool kv_ram = false;              // --kv-ram: place MQA K/V (+ scales, incl. MTP) in zero-copy mapped pinned host RAM; indexer keys stay in HBM
   std::string drafter_path;         // "" = auto-discover via mistral5.mtp.file; "none"/"off" = disable
   std::string remote_aux;           // "" = disabled; "HOST:PORT" = 40GbE RemoteAux worker (e.g. 10.254.42.2:19800)
   std::string pp_peer;              // "" = disabled; "HOST:PORT" = 40GbE RoCEv2 PP tail worker (e.g. 10.254.42.2:19810)

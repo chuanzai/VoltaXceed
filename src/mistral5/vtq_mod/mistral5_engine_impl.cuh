@@ -268,6 +268,18 @@ inline void free_dev(void*& p) {
   }
 }
 
+// KV pool free: host-mapped placement (--kv-ram) keeps the cudaHostAlloc pointer in host_out
+// and must be released with cudaFreeHost; the device alias in dev is owned by that allocation.
+inline void free_kv_ram(void*& dev, void*& host) {
+  if (host) {
+    cudaFreeHost(host);
+    host = nullptr;
+    dev = nullptr;
+  } else {
+    free_dev(dev);
+  }
+}
+
 inline void free_dev_mat(DevMatrix& m) {
   free_dev(m.ptr);
   m = {};
@@ -858,6 +870,18 @@ struct RankCtx {
   __half* d_kv_k_scale = nullptr;   // [max_req, n_mqa, max_ctx, 4] (FP16 per-64-elem scales when K is INT8)
   __half* d_kv_v_scale = nullptr;   // [max_req, n_mqa, max_ctx, 4] (FP16 per-64-elem scales when V is INT8)
   void* d_idx_k = nullptr;          // [max_req, n_mqa, max_ctx, 128] (FP16 or FP32)
+  // --kv-ram host-mapped KV placement: K/V (+ scales) live in zero-copy pinned host memory so the
+  // VRAM they would have used goes to experts / longer context. Indexer keys (d_idx_k/d_mtp_idx_k)
+  // stay in HBM because DSA top-k scans them densely every decode step.
+  bool kv_in_ram = false;
+  void* h_kv_k = nullptr;
+  void* h_kv_v = nullptr;
+  void* h_kv_k_scale = nullptr;
+  void* h_kv_v_scale = nullptr;
+  void* h_mtp_kv_k = nullptr;
+  void* h_mtp_kv_v = nullptr;
+  void* h_mtp_kv_k_scale = nullptr;
+  void* h_mtp_kv_v_scale = nullptr;
   float* d_slot_h_final = nullptr;  // [max_req, D]
   float* d_slot_h_mtp = nullptr;    // [max_req, D]
   void* d_mtp_kv_k = nullptr;       // [max_req, 1, max_ctx, 256]
