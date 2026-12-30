@@ -143,6 +143,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include "offload/router_seed.h"
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -168,6 +169,7 @@
 #include "offload/moe_stage_gpu.cuh"
 #include "offload/qwen4_default_pop.h"
 #include "offload/s3_registry.h"
+#include "kern/fitq_sp.cuh"
 #include "platform/ram_probe.h"
 #include "probe/probe.h"
 #include "tier/s3_bridge.cuh"
@@ -2194,7 +2196,7 @@ std::unique_ptr<State> prepare_state(Engine::Impl& e, bool deferred) {
     }
     const double est_unprobed_hbm = plan::estimate_unprobed_hbm_gbs(
         prop.major, prop.minor, total_vram, mem_clk_khz > 0 ? mem_clk_khz / 1000 : 0,
-        prop.integrated != 0);
+        prop.integrated != 0, prop.memoryBusWidth, mem_clk_khz);
     const double bw_hbm_peak = (mem_clk_khz > 0 && prop.memoryBusWidth > 0)
         ? (2.0 * static_cast<double>(mem_clk_khz) * (static_cast<double>(prop.memoryBusWidth) / 8.0) / 1e6)
         : (est_unprobed_hbm / 0.88);
@@ -3194,6 +3196,23 @@ std::unique_ptr<State> prepare_state(Engine::Impl& e, bool deferred) {
     float* fbase = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(s.d_prune) + sizeof h);
     s.prune = offload::TreePrune{s.d_prune, fbase, s.d_prune + 1, fbase + 1, s.d_prune + 2, s.d_prune + 2 + 64};
   }
+#if defined(CX_ARCH_PACK_VOLTA)
+  {
+    // Quadpair (QP) VTQ experts: decode and the sm_70 T64 prefill kernels read them, the generic prefill fallback does
+    // not, so the layout is used only where this engine's prefill always takes the T64 path.
+    const auto env_on = [](const char* name) {
+      const char* v = std::getenv(name);
+      return !v || !*v || std::atoi(v) != 0;
+    };
+    bool exp_tp = false;
+    for (const auto& w : e.L) exp_tp = exp_tp || w.exp_tp;
+    s.cfg.fitq_sp_allowed = kern::fitq_k::fitq_sp_enabled() && !e.cfg.sel.has_disable("fitq_sp") &&
+                            e.cfg.card.cc_major == 7 && e.cfg.card.cc_minor == 0 &&
+                            e.cfg.sel.mode == kern::Mode::Default && !e.cfg.sel.require_batch_invariance && !e.cfg.sel.verify &&
+                            !e.cfg.shared_device && !e.tp_dense_active && e.cfg.ep_world <= 1 && !exp_tp &&
+                            e.D.n_expert <= 512 && env_on("VX_PF_T64_MOE") && env_on("VX_PF_TPEP_MOE_T64");
+  }
+#endif
   std::vector<offload::LayerBind> lb(e.L.size());
   std::vector<uint32_t> gu_fmts(e.L.size()), dn_fmts(e.L.size());
   for (size_t l = 0; l < e.L.size(); ++l) {
@@ -3249,6 +3268,34 @@ std::unique_ptr<State> prepare_state(Engine::Impl& e, bool deferred) {
         s.cfg.sched.startup_trial = true;
       }
     }
+  }
+  s.cfg.peer_cache = e.cfg.peer_cache;
+  s.cfg.peer_rank = e.cfg.peer_rank;
+  if (e.cfg.popularity.empty() && !s.cfg.reproducible && offload::router_seed_env_on() &&
+      !e.L.empty() && e.D.n_expert > 0 && e.D.H > 0 &&
+      load_auto_popularity_cache(e, s.cfg.auto_pop_cache_path).empty()) {
+    const int nl_rs = static_cast<int>(e.L.size());
+    const int ne_rs = e.D.n_expert;
+    const int dm_rs = e.D.H;
+    std::vector<double> scores(static_cast<size_t>(nl_rs) * static_cast<size_t>(ne_rs), 0.0);
+    std::vector<uint8_t> h_router;
+    bool any_informative = false;
+    for (int l = 0; l < nl_rs; ++l) {
+      const auto& w = e.L[static_cast<size_t>(l)];
+      if (!w.router.d || w.router.row_bytes <= 0) continue;
+      const size_t nbytes = static_cast<size_t>(ne_rs) * static_cast<size_t>(w.router.row_bytes);
+      h_router.resize(nbytes);
+      if (cudaMemcpy(h_router.data(), w.router.d, nbytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        (void)cudaGetLastError();
+        continue;
+      }
+      if (offload::score_layer_experts_from_gguf_router(
+              h_router.data(), w.router.type, w.router.row_bytes, nullptr, nullptr, ne_rs, dm_rs,
+              scores.data() + static_cast<size_t>(l) * static_cast<size_t>(ne_rs))) {
+        any_informative = true;
+      }
+    }
+    if (any_informative) s.cfg.router_seed_scores = std::move(scores);
   }
   s.stage = std::make_unique<offload::MoeStage>(s.cfg, std::move(lb), e.cfg.device);
   s.builtin_moe = o.count("builtin_moe") != 0;
@@ -3411,6 +3458,10 @@ bool finish_placement(Engine::Impl& e, State& s) {
   {
     const auto pl = s.stage->placement();
     e.d_vram_ptr = pl.vram_ptr;
+    for (size_t l = 0; l < e.L.size(); ++l) {
+      e.L[l].fitq_sp_gu = s.stage->layer_fitq_sp_gu(static_cast<int>(l));
+      e.L[l].fitq_sp_dn = s.stage->layer_fitq_sp_dn(static_cast<int>(l));
+    }
     e.d_host_ptr = pl.host_ptr;
     e.ram_pool = pl.pool;
     e.ram_pool_dev = pl.pool_dev;

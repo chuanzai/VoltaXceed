@@ -8,16 +8,20 @@
 //    activations (cpu_kernels.h). Workers check take before each chunk (G3); a claimed chunk is always finished
 //    (computed or skipped), so every published slot drains.
 //  - Idle workers spin on the progress word, back off with pause, then park (sleep flag / no windows).
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "core/ggml_types.h"
 #include "offload/cpu_kernels.h"
 #include "offload/defer_queue.h"
 #include "offload/shared.h"
@@ -26,6 +30,48 @@
 
 namespace vx::offload {
 class LayerDrainOwner;
+
+// EPYC multi-CCD L3-group expert slice interleaving (MIT pattern inspired by Basalt):
+// Exact bijection on `[0, n_chunks)` that stripes consecutive claimed chunk slots across `n_l3_groups` CCD/L3
+// domains so neighboring workers hit non-adjacent neuron slices and balance L3 / memory-controller traffic.
+// Because `CpuLane::process()` always accumulates partials in canonical order `0..n_chunks-1`, FP outputs remain
+// 100% bit-identical to linear chunk claiming.
+inline uint32_t interleave_l3_slice_index(uint32_t linear_idx, uint32_t n_chunks, uint32_t n_l3_groups) noexcept {
+  if (n_l3_groups <= 1u || n_chunks <= 1u || linear_idx >= n_chunks) return linear_idx;
+  const uint32_t g = std::min(n_l3_groups, n_chunks);
+  const uint32_t q = n_chunks / g;
+  const uint32_t r = n_chunks % g;
+  const uint32_t band = linear_idx % g;
+  const uint32_t step = linear_idx / g;
+  return band * q + std::min(band, r) + step;
+}
+
+inline uint32_t detect_l3_group_count(const std::vector<platform::LogicalCpu>& cpus) {
+  const char* env = std::getenv("VX_CPU_L3_INTERLEAVE");
+  if (env && *env) {
+    const int v = std::atoi(env);
+    if (v <= 0) return 1u;
+    if (v > 1) return static_cast<uint32_t>(std::min(v, 64));
+  }
+  if (cpus.size() <= 1u) return 1u;
+#if defined(__linux__)
+  std::set<int> llc_ids;
+  for (const auto& c : cpus) {
+    std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c.id) + "/cache/index3/id");
+    int id = -1;
+    if (f && (f >> id) && id >= 0) llc_ids.insert(id);
+  }
+  if (llc_ids.size() > 1u) return static_cast<uint32_t>(llc_ids.size());
+#endif
+  std::set<std::pair<int, int>> domains;
+  for (const auto& c : cpus) {
+    if (c.numa_node >= 0) domains.insert({c.package, c.numa_node});
+  }
+  if (domains.size() > 1u) return static_cast<uint32_t>(domains.size());
+  // Multi-CCD single-NUMA-domain EPYC/Threadripper heuristic (8 cores per Zen CCD):
+  if (cpus.size() >= 16u) return static_cast<uint32_t>(std::min<size_t>(16u, (cpus.size() + 7u) / 8u));
+  return 1u;
+}
 
 // Host-side description of one MoE layer's routed experts (from the GGUF binding).
 struct LayerFmt {
@@ -73,9 +119,10 @@ inline bool fitq_cpu_i8_env_on() {
 }
 inline bool fitq_q8_layer(uint32_t base_gu, uint32_t t_down, int d_model, bool fitq_env_on = fitq_cpu_i8_env_on()) {
   if (!fitq_env_on) return false;
-  const bool gu_ok = quant::fitq::is_fitq(static_cast<int>(base_gu)) && d_model > 0 && (d_model % 128) == 0;
-  const bool dn_ok = quant::fitq::is_fitq(static_cast<int>(t_down));
-  return gu_ok || dn_ok;
+  const bool gu_is = quant::fitq::is_fitq(static_cast<int>(base_gu)) || ggml_is_vxq2(base_gu) || ggml_is_atxq(base_gu);
+  const bool dn_is = quant::fitq::is_fitq(static_cast<int>(t_down)) || ggml_is_vxq2(t_down) || ggml_is_atxq(t_down);
+  const bool gu_ok = gu_is && d_model > 0 && (d_model % 128) == 0;
+  return gu_ok || dn_is;
 }
 struct CpuActQ8Policy {
   bool e2 = false;
@@ -230,6 +277,7 @@ class CpuLane {
                     bool allow_hobbit_q4 = false) const;
   int max_nn() const { return max_nn_; }
   int n_chunks(int layer) const { return L_[static_cast<size_t>(layer)].nc; }
+  uint32_t l3_groups() const noexcept { return l3_groups_; }
 
  private:
   struct Worker {
@@ -268,6 +316,7 @@ class CpuLane {
   std::vector<HostExpert> ex_;
   std::vector<int8_t> expert_numa_;
   bool numa_queue_on_ = false;
+  uint32_t l3_groups_ = 1u;
   AreaNumaQueue area_q_[kAreas];
   const std::atomic<const uint8_t*>* live_ = nullptr;  // S5 tier (set_live_blobs)
   CpuPubDiag* diag_ = nullptr;                          // sched_log (set_diag)

@@ -211,9 +211,9 @@ class DenseBackend final : public Backend {
       ecfg.paged_kv_pool_tokens = resolved.paged_kv_pool_tokens;
     };
 
-    const bool is_fitq1 = fitq::FitqFile::is_fitq_path(mp);
+    const bool is_any_fitq = axd::fitq::is_any_fitq_path(mp);
 
-    if (is_fitq1) {
+    if (is_any_fitq) {
       fitq_weights_ = std::make_unique<axd::fitq::Fitq1DenseWeights>(axd::fitq::bind_dense_fitq(mp));
       finalize_ctx_and_pool(fitq_weights_->spec);
       if (has_opt(opt, "lora")) {
@@ -261,7 +261,7 @@ class DenseBackend final : public Backend {
 
     info_.name = std::format("gpu dense {} ({}) sm_{}{} [{}]",
                              axd::model::family_name(spec.family),
-                             spec.is_fitq1_container ? "fitq1" : "gguf",
+                             spec.is_fitq2_container ? "fitq2" : (spec.is_fitq1_container ? "fitq1" : "gguf"),
                              hw.cc_major, hw.cc_minor, tier.tier_slug);
     info_.n_vocab = spec.n_vocab;
     info_.eos = eos_tokens;
@@ -286,7 +286,7 @@ class DenseBackend final : public Backend {
     else info_.lossy.push_back("kv-fp16");
     info_.offloading = (sp.host_pinned_dma_bytes > 0 || sp.host_avx2_ram_bytes > 0);
     info_.expert_residency = sp.ffn_vram_ratio;
-    info_.radix_cache = engine_->uses_paged_kv();
+    info_.radix_cache = false;  // DenseBackend does not expose save_prefix/restore_prefix to Scheduler.
     info_.page_tokens = axd::engine::kKvBlockSize;
     info_.supports_ko_en_penalty = false;
 
@@ -431,8 +431,9 @@ class DenseBackend final : public Backend {
           const bool need_row_logits = !is_plain_greedy_cfg(*it.cfg) || it.want_top_logprobs >= 0;
           if (need_row_logits) {
             engine_->copy_logit_row(static_cast<int>(row), logits_buf_.data());
+            spec::apply_mask_and_penalties(logits_buf_, *it.cfg, after);
             if (!is_plain_greedy_cfg(*it.cfg)) {
-              const spec::Dist p = spec::make_dist(logits_buf_.data(), info_.n_vocab, *it.cfg, after);
+              const spec::Dist p = spec::truncate_softmax(logits_buf_, *it.cfg);
               if (p.tok.empty()) {
                 fail_request(it.slot, "dense: grammar or token filter left zero allowed tokens");
               }

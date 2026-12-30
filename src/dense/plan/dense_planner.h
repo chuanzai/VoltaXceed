@@ -139,6 +139,7 @@ struct PlanOptions {
   bool kv_fp8_or_q8 = true;              // Default ON: INT8 KV (+fp16 head scale) rescues ~650+ MiB VRAM!
   bool kv_fp4 = false;                   // NVFP4-E2M1 + FWHT-32 4-bit KV cache (-44.6% VRAM vs INT8, -72% vs FP16!)
   bool kv_q4_fwht = false;               // 4-bit FWHT-128 KV (`--kv-q4`)
+  int kv_xq_bits = 0;                    // XQ-KV v2 online mean-centered spherical Lloyd-Max + QJL (`0`=off, `2|3|4`)
   bool unified_global_kv = true;
   std::vector<int> devices;              // Multi-GPU CUDA ordinals (empty/1 = single GPU, 2/4 = TP or PP, >2 = PP)
   std::vector<uint64_t> device_vram_free_bytes; // Optional per-device usable VRAM for multi-GPU planning
@@ -156,6 +157,7 @@ struct PlanOptions {
   uint64_t vision_vram_bytes = 0;                      // Optional VRAM reserve for VisionEncoder (--mmproj)
   uint64_t mmproj_vram_bytes = 0;                      // Alias for VisionEncoder VRAM reserve
   uint64_t wddm_margin_bytes = 640ull * 1024 * 1024;   // Single physical GDDR6 guard above NVML free VRAM (no double-count!)
+  bool vram_margin_explicit = false;                   // True when user explicitly passed --vram-margin-mb / --wddm-margin-mib
   bool enable_pcie_dma_overlap = true;
   bool enable_cpu_avx2_overlap = true;
   bool enforce_host_ram_preflight = false;  // When true, throw actionable error if host offload exceeds hw.host_ram_avail_bytes
@@ -388,6 +390,10 @@ struct AutoContextAndPoolResult {
 HardwareEnvelope envelope_from_probe(const vx::probe::Result& pr, int gpu_idx = 0);
 uint64_t query_physical_free_vram_bytes(int gpu_idx = 0, std::string_view pci_bus_id = {});
 HardwareEnvelope make_preset_card(std::string_view card_slug);
+void validate_xq_kv_options(const model::DenseModelSpec& model,
+                            const PlanOptions& opts,
+                            bool is_tp = false,
+                            std::string_view context_label = "dense_planner");
 SplitPlan build_split_plan(const model::DenseModelSpec& model, const HardwareEnvelope& hw, const PlanOptions& opts);
 AutoContextRecommendation recommend_auto_context_length(
     const model::DenseModelSpec& model,

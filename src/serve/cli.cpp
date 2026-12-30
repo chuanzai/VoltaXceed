@@ -187,7 +187,7 @@ const std::set<std::string> kFlags = {
     "show-reasoning", "no-share", "json", "probe", "no-probe", "stream", "verbose", "no-mem", "no-link",
     "ignore-driver", "notice", "raw", "think", "each-item", "list", "all", "enable-swap",
     "allow-remote-images", "no-remote-images", "allow-private-image-urls", "allow-unauthenticated",
-    "no-vision", "no-external-mmproj", "drafter-auto", "help"};
+    "no-vision", "no-external-mmproj", "drafter-auto", "mmproj-auto", "help"};
 
 const std::set<std::string> kBooleanOr01Flags = {
     "verify", "reproducible", "no-prefill", "no-drafter", "allow-hdd", "snapshots-off", "ple-map", "ple-direct",
@@ -252,6 +252,14 @@ std::vector<std::string> split_lines(std::string_view s) {
   return out;
 }
 
+int parse_dense_xq_kv_bits(std::string_view raw) {
+  const std::string kvm = to_lower_copy(raw);
+  if (kvm == "xq2" || kvm == "xq-kv2" || kvm == "xq_kv2" || kvm == "kv-xq2" || kvm == "kv_xq2") return 2;
+  if (kvm == "xq3" || kvm == "xq-kv3" || kvm == "xq_kv3" || kvm == "kv-xq3" || kvm == "kv_xq3") return 3;
+  if (kvm == "xq4" || kvm == "xq-kv4" || kvm == "xq_kv4" || kvm == "kv-xq4" || kvm == "kv_xq4") return 4;
+  return 0;
+}
+
 std::string normalize_kv_mode_alias_value(std::string_view raw) {
   std::string kvm = to_lower_copy(raw);
   if (kvm == "int8" || kvm == "q8" || kvm == "fp8") return "i8";
@@ -259,6 +267,9 @@ std::string normalize_kv_mode_alias_value(std::string_view raw) {
   if (kvm == "fp4" || kvm == "nvfp4" || kvm == "nvfp4-raw" || kvm == "nvfp4_raw" ||
       kvm == "nvfp4-fwht" || kvm == "nvfp4_fwht") {
     return "q4";
+  }
+  if (const int xq_bits = parse_dense_xq_kv_bits(kvm); xq_bits > 0) {
+    return "xq" + std::to_string(xq_bits);
   }
   return kvm;
 }
@@ -454,6 +465,24 @@ Args parse(int argc, char** argv, int from) {
   return a;
 }
 
+void apply_discovered_vision_opts(Args& a, const DiscoveredServeBundle& b, bool no_vision, bool reset_existing) {
+  if (reset_existing) {
+    a.opt.erase("mmproj");
+    a.opt.erase("mmproj-auto");
+    a.opt.erase("no-external-mmproj");
+    if (no_vision) a.opt["no-vision"] = "1";
+  }
+  const auto env_mm = platform::env_utf8("VX_MMPROJ");
+  const bool has_env_mm = (env_mm && !env_mm->empty());
+  if (no_vision || a.has("mmproj") || has_env_mm) return;
+  if (!b.vision_path.empty()) {
+    a.opt["mmproj"] = path_to_utf8(b.vision_path);
+    a.opt["mmproj-auto"] = "1";
+  } else if (b.vision_external_suppressed) {
+    a.opt["no-external-mmproj"] = "1";
+  }
+}
+
 void apply_serve_bundle_discovery(Args& a) {
   const bool no_drafter = a.get("no-drafter", "0") != "0";
   const bool no_vision = a.has("no-vision");
@@ -486,12 +515,7 @@ void apply_serve_bundle_discovery(Args& a) {
   if (!no_drafter && !a.has("dflash2-dir") && !b.dflash_dir.empty()) {
     a.opt["dflash2-dir"] = path_to_utf8(b.dflash_dir);
   }
-  if (!no_vision && !a.has("mmproj") && !b.vision_path.empty()) {
-    a.opt["mmproj"] = path_to_utf8(b.vision_path);
-  }
-  if (!no_vision && !a.has("mmproj") && b.vision_external_suppressed) {
-    a.opt["no-external-mmproj"] = "1";
-  }
+  apply_discovered_vision_opts(a, b, no_vision, /*reset_existing=*/false);
 }
 
 kern::Selection parse_selection(const Args& a) {
@@ -575,7 +599,7 @@ std::string strip_stage_layers_suffix(std::string tok) {
   return plan::split_stage_token(tok).dev_tok;
 }
 
-std::vector<int> resolve_cli_probe_devices(const Args& a, const GpuHooks* gpu) {
+std::vector<int> resolve_cli_probe_devices(const Args& a, const GpuHooks* gpu, bool preserve_order = false) {
   if (a.has("no-gpu")) return {};
   if (!a.has("stages") && !a.has("device")) return {};
   if (!gpu || !gpu->probe_gpus) return {};
@@ -599,7 +623,7 @@ std::vector<int> resolve_cli_probe_devices(const Args& a, const GpuHooks* gpu) {
       a.has("stages") ? std::optional<std::string_view>(st_s) : std::nullopt,
       a.has("device") ? std::optional<std::string_view>(dv_s) : std::nullopt,
       inv.gpus);
-  std::sort(out.begin(), out.end());
+  if (!preserve_order) std::sort(out.begin(), out.end());
   return out;
 }
 
@@ -888,7 +912,7 @@ void load_model(const Args& a, ModelCtx& m, bool need_model) {
       std::error_code ec;
       if (a.has("tok-dir")) {
         v = load_vocab_dir(utf8_path(a.get("tok-dir")));
-      } else if (m.dense_meta.is_fitq1_container) {
+      } else if (m.dense_meta.is_fitq1_container || m.dense_meta.is_fitq2_container) {
         if (!m.dense_meta.tokenizer_json_path.empty()) {
           v = load_vocab_dir(m.dense_meta.tokenizer_json_path.parent_path());
         } else if (fs::is_directory(mp, ec)) {
@@ -1205,7 +1229,8 @@ ReplicaPlan resolve_replica_plan(const Args& a, const ModelCtx& m, const GpuHook
           const double nom_link = eff_width > 0 ? (0.81 * lane * static_cast<double>(eff_width)) : 12.4;
           est_link_gbs = (est_link_gbs <= 0.0) ? nom_link : std::min(est_link_gbs, nom_link);
           const double card_hbm = plan::estimate_unprobed_hbm_gbs(
-              g.cc_major, g.cc_minor, v, g.mem_clock_max_mhz, g.integrated);
+              g.cc_major, g.cc_minor, v, g.mem_clock_max_mhz, g.integrated,
+              g.mem_bus_width_bits, g.mem_clock_khz);
           est_hbm_gbs = (est_hbm_gbs <= 0.0) ? card_hbm : std::min(est_hbm_gbs, card_hbm);
           break;
         }
@@ -1223,13 +1248,19 @@ ReplicaPlan resolve_replica_plan(const Args& a, const ModelCtx& m, const GpuHook
   const int n_cards = static_cast<int>(p.all_devs.size());
   const int max_stages = m.mb ? std::max(1, m.mb->hp.n_layer) : 48;
   const std::string rep_str = a.get("replicas", "1");
-  if (m.is_ds41 || m.is_dense) {
+  const bool is_m5_model = m.mb.has_value() && m.mb->hp.is_mistral5();
+  if (m.is_ds41 || m.is_dense || is_m5_model) {
     if (rep_str == "auto") {
       p.n_rep = 1;
       p.ram_ok = true;
     } else {
       const int rep_v = parse_strict_int(rep_str, "--replicas");
       if (rep_v < 1 || rep_v > 64) fail("--replicas {}: expected 'auto' or integer in [1, 64]", rep_str);
+      if (ra_single_session && rep_v > 1) {
+        fail("mistral5: --remote-aux / --pp-peer connects to a single-session worker and does not support --replicas {} "
+             "(use --replicas 1)",
+             rep_v);
+      }
       p.n_rep = rep_v;
     }
     return p;
@@ -1833,7 +1864,8 @@ plan::Inputs plan_inputs(const ModelCtx& m, const probe::Result* p, const Args& 
       if (g.error.empty()) {
         in.cards.push_back({g.vram_total, "GPU " + std::to_string(g.index) + " " + g.name, g.integrated});
         est_hbm = std::max(est_hbm, plan::estimate_unprobed_hbm_gbs(
-                                        g.cc_major, g.cc_minor, g.vram_total, g.mem_clock_max_mhz, g.integrated));
+                                        g.cc_major, g.cc_minor, g.vram_total, g.mem_clock_max_mhz, g.integrated,
+                                        g.mem_bus_width_bits, g.mem_clock_khz));
       }
     }
     if (m.mb) {
@@ -1930,7 +1962,9 @@ int cmd_serve(const Args& a, const GpuHooks* gpu) {
 
   Args a_serve = a;
   const bool no_drafter_cli = a_serve.get("no-drafter", "0") != "0";
-  const bool no_vision_cli = a_serve.has("no-vision");
+  const bool no_vision_cli =
+      a_serve.has("no-vision") ||
+      (a_serve.has("mmproj") && !a_serve.has("mmproj-auto") && vision::is_vision_disabled(false, a_serve.get("mmproj")));
   apply_serve_bundle_discovery(a_serve);
 
   // Discover `--models-dir` Router Mode catalog (plus VX_MODELS_DIR if set).
@@ -1959,7 +1993,7 @@ int cmd_serve(const Args& a, const GpuHooks* gpu) {
       entry.id = b.model_id;
       entry.meta.size_bytes = b.total_bytes;
       entry.meta.quantization_level = b.quant_tag;
-      entry.meta.has_vision = !b.vision_path.empty();
+      entry.meta.has_vision = !vision::is_vision_disabled(no_vision_cli, "") && !b.vision_path.empty();
       entry.loaded = false;
       http_catalog.push_back(std::move(entry));
       catalog_map.emplace(b.model_id, std::move(b));
@@ -2209,13 +2243,14 @@ int cmd_serve(const Args& a, const GpuHooks* gpu) {
         } else {
           next_a.opt.erase("drafter");
         }
-        if (!no_vision_cli && !b.vision_path.empty()) {
-          next_a.opt["mmproj"] = path_to_utf8(b.vision_path);
-        } else {
-          next_a.opt.erase("mmproj");
-        }
+        apply_discovered_vision_opts(next_a, b, no_vision_cli, /*reset_existing=*/true);
       }
     } else {
+      if (next_a.has("mmproj-auto")) {
+        next_a.opt.erase("mmproj");
+        next_a.opt.erase("mmproj-auto");
+      }
+      next_a.opt.erase("no-external-mmproj");
       std::string perr;
       if (!validate_swap_file(new_model, "model", perr, /*allow_fitq_dir=*/true)) {
         return swap_err(400, perr, "invalid_request_error");
@@ -3407,20 +3442,43 @@ int cmd_plan(const Args& a, const GpuHooks* gpu) {
 #endif
 #if defined(CX_ENABLE_DENSE_MODELS)
   if (axd::cli::is_dense_model_path(utf8_path(a.pos[0]))) {
+    std::vector<int> sel_devs = resolve_cli_probe_devices(a, gpu, /*preserve_order=*/true);
     bool cached_dn = false;
-    const probe::Result pr_dn = probe_cached(a, gpu, &cached_dn, resolve_cli_probe_devices(a, gpu));
+    const probe::Result pr_dn = probe_cached(a, gpu, &cached_dn, sel_devs);
+    if (sel_devs.empty() && !pr_dn.gpus.empty() && (a.has("stages") || a.has("device"))) {
+      sel_devs = plan::resolve_cli_selected_gpu_indices(
+          a.has("stages") ? std::optional<std::string_view>(a.get("stages")) : std::nullopt,
+          a.has("device") ? std::optional<std::string_view>(a.get("device")) : std::nullopt,
+          pr_dn.gpus);
+    }
     const int req_ctx = a.has("ctx") ? a.geti("ctx", 8192) : a.geti("max-context", 8192);
     const int req_slots = a.has("slots") ? a.geti("slots", 1) : a.geti("requests", 1);
     bool kv_fp4 = false;
     bool kv_int8 = true;
+    int kv_xq_bits = 0;
     if (a.has("kv")) {
-      const std::string kv_s = a.get("kv");
-      if (kv_s == "q4" || kv_s == "k8v4") { kv_fp4 = true; kv_int8 = false; }
-      else if (kv_s == "f16" || kv_s == "f32" || kv_s == "k32") { kv_fp4 = false; kv_int8 = false; }
+      const std::string kv_s = normalize_kv_mode_alias_value(a.get("kv"));
+      if (const int xq_bits = parse_dense_xq_kv_bits(kv_s); xq_bits > 0) {
+        kv_xq_bits = xq_bits;
+        kv_int8 = false;
+      } else if (kv_s == "q4" || kv_s == "k8v4") {
+        kv_fp4 = true;
+        kv_int8 = false;
+      } else if (kv_s == "f16" || kv_s == "f32" || kv_s == "k32") {
+        kv_fp4 = false;
+        kv_int8 = false;
+      }
     } else if (sel.mode == kern::Mode::Exact) {
       kv_int8 = false;
     }
-    return axd::cli::print_dense_plan(utf8_path(a.pos[0]), pr_dn, req_ctx, req_slots, kv_int8, kv_fp4);
+    const std::string mode_s =
+        (sel.mode == kern::Mode::Exact) ? "exact"
+        : (sel.lossless_preset ? "lossless" : a.get("mode", ""));
+    const std::string kv_raw_s = a.has("kv") ? a.get("kv") : "";
+    const std::string par_s = a.get("parallel", "");
+    return axd::cli::print_dense_plan(utf8_path(a.pos[0]), pr_dn, req_ctx, req_slots,
+                                      kv_int8, kv_fp4, kv_xq_bits,
+                                      mode_s, kv_raw_s, par_s, sel_devs);
   }
 #endif
   m.mf.emplace(gguf::ModelFiles::open(utf8_path(a.pos[0])));
@@ -5311,7 +5369,14 @@ int command(const std::string& cmd, int argc, char** argv, const GpuHooks* gpu) 
     }
     if (a.has("kv")) {
       const std::string kv_str = a.get("kv");
-      if (!kv_str.empty() && kv_str != "auto" && !parse_kv_mode(kv_str).has_value()) {
+      const bool dense_plan_xq_ok =
+#if defined(CX_ENABLE_DENSE_MODELS)
+          (cmd == "plan" && parse_dense_xq_kv_bits(kv_str) > 0 &&
+           !a.pos.empty() && axd::cli::is_dense_model_path(utf8_path(a.pos[0])));
+#else
+          false;
+#endif
+      if (!kv_str.empty() && kv_str != "auto" && !parse_kv_mode(kv_str).has_value() && !dense_plan_xq_ok) {
         fail("--kv {}: expected f16, k32, f32, k16v8, i8, k8v4, q4, or auto", kv_str);
       }
     }

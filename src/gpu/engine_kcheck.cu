@@ -25,31 +25,39 @@
 #include "kern/ops.cuh"
 #include "kern/pf_ops.cuh"
 #include "kern/dense_gemv.cuh"
+#include "kern/dense_gdn_input.cuh"
 #include "kern/dense_hcq8.h"
 #include "kern/dense_tc2_dispatch.cuh"
 #include "kern/dense_expert.cuh"
 #include "kern/hc3_expert.cuh"
 #include "kern/expert_lane_layout.h"
+#include "quant/vtq.h"
 #include "prefill/tpep_pf_ops.h"
 #include "quant/dequant.h"
 #include "quant/ggml_tables.h"
 #include "quant/nl3.h"
 #include "quant/nl4.h"
 #include "quant/nvfp4.h"
+#include "spec/head_proxy.cuh"
+#include "arch/blackwell/bw_datacenter_policy.h"
+#include "arch/blackwell/bw_tma_reduce.cuh"
 #if defined(CX_ARCH_PACK_BLACKWELL)
 #include "arch/blackwell/bw_common_sm120.cuh"
 #include "arch/blackwell/bw_moe_kernels_sm120.h"
+#include "arch/blackwell/bw_tcgen05_sm100.h"
 #endif
 
 namespace vx::gpu {
 
 void engine_init_device_tables();
 void pf_init_gemm_tables();
+int engine_kcheck_topk_sliced_parity(int device);
 void pf_launch(uint32_t type, const kern::PfGemmArgs& a, dim3 grid, cudaStream_t s);
 bool pf_launch_ampere_t64_kcheck(uint32_t type, const kern::PfGemmArgs& a, dim3 grid, cudaStream_t s);
 bool engine_try_launch_router_bf16_tc(int type, const kern::GemvArgs& a, int rc, cudaStream_t st);
 int engine_kcheck_q8s_up_row_bytes(int K);
 void engine_kcheck_pack_hc_q8s(const uint8_t* dn_q8, uint8_t* dn_q8s, const uint8_t* up_q8, uint8_t* up_q8s, int H);
+bool engine_kcheck_launch_l1x_q8s(const kern::GemvArgs& a, int R, cudaStream_t st);
 bool engine_kcheck_launch_hc_q8s(
     const exec::WindowHeader* hdr, int R, int H,
     const uint8_t* wdn_q8s, const uint8_t* wup_q8s,
@@ -729,6 +737,358 @@ void check_tc2_16816(Checker& ck, int device, bool timing) {
   std::fflush(stdout);
 }
 
+  void check_xq_v22_moe(Checker& ck, int device) {
+    using namespace vx::kern;
+    (void)device;
+    const int n_embd = 512, n_ff = 256, nr = 32, R = 3, R_hc = 4, n_used = 2, cells = R_hc * n_used;
+    const int ntok_pf = 20;
+    std::mt19937 xrng(0x58513232u);
+    std::normal_distribution<float> xnd(0.0f, 0.35f);
+
+    std::vector<float> hx_g(static_cast<size_t>(R) * n_embd);
+    for (float& v : hx_g) v = xnd(xrng);
+    std::vector<float> hx_hc(static_cast<size_t>(R_hc) * n_embd);
+    for (float& v : hx_hc) v = xnd(xrng);
+    std::vector<float> hx_pf(static_cast<size_t>(ntok_pf) * n_embd);
+    for (float& v : hx_pf) v = xnd(xrng);
+
+    float* dx_g = dev_copy(hx_g.data(), hx_g.size() * sizeof(float));
+    float* dx_hc = dev_copy(hx_hc.data(), hx_hc.size() * sizeof(float));
+    float* dx_pf = dev_copy(hx_pf.data(), hx_pf.size() * sizeof(float));
+    float *dout = nullptr, *dy1 = nullptr, *dy3 = nullptr, *dhbuf = nullptr, *ddbuf = nullptr, *dpf = nullptr;
+    unsigned long long* dyfx = nullptr;
+    VX_CK(cudaMalloc(&dout, static_cast<size_t>(nr) * n_embd * sizeof(float)));
+    VX_CK(cudaMalloc(&dy1, static_cast<size_t>(nr) * sizeof(float)));
+    VX_CK(cudaMalloc(&dy3, static_cast<size_t>(R) * nr * sizeof(float)));
+    VX_CK(cudaMalloc(&dhbuf, static_cast<size_t>(cells) * n_ff * sizeof(float)));
+    VX_CK(cudaMalloc(&ddbuf, static_cast<size_t>(cells) * n_embd * sizeof(float)));
+    VX_CK(cudaMalloc(&dpf, static_cast<size_t>(ntok_pf) * n_ff * sizeof(float)));
+    VX_CK(cudaMalloc(&dyfx, static_cast<size_t>(ntok_pf) * n_ff * sizeof(unsigned long long)));
+
+    __half *dxh = nullptr, *dxl = nullptr;
+    float *dxs = nullptr, *dxsum = nullptr;
+    VX_CK(cudaMalloc(&dxh, pf_x_rows(ntok_pf) * n_embd * sizeof(__half)));
+    VX_CK(cudaMalloc(&dxl, pf_x_rows(ntok_pf) * n_embd * sizeof(__half)));
+    VX_CK(cudaMalloc(&dxs, static_cast<size_t>(ntok_pf) * sizeof(float)));
+    VX_CK(cudaMalloc(&dxsum, static_cast<size_t>(ntok_pf) * (n_embd / 32) * sizeof(float)));
+    pf_prep_x_kernel<<<ntok_pf, 256>>>(dx_pf, n_embd, n_embd, ntok_pf, dxh, dxl, dxs, dxsum);
+    VX_CK(cudaGetLastError());
+
+    std::vector<int32_t> hord(ntok_pf);
+    std::iota(hord.begin(), hord.end(), 0);
+    std::vector<float> hwts(ntok_pf, 0.75f);
+    int32_t* dord = dev_copy(hord.data(), hord.size() * sizeof(int32_t));
+    float* dwts = dev_copy(hwts.data(), hwts.size() * sizeof(float));
+
+    Dims xd{};
+    xd.H = n_embd;
+    xd.ff = n_ff;
+    xd.n_expert = 2;
+    xd.n_used = n_used;
+    exec::WindowHeader hhdr_r{R_hc, R_hc, static_cast<uint32_t>(R_hc), 0};
+    exec::WindowHeader hhdr_1{1, 1, 1, 0};
+    exec::WindowHeader* dhdr_r = dev_copy(&hhdr_r, sizeof(hhdr_r));
+    exec::WindowHeader* dhdr_1 = dev_copy(&hhdr_1, sizeof(hhdr_1));
+
+    std::vector<void*> sc_allocs;
+    auto sc_alloc = [&](size_t bytes) -> void* {
+      void* p = nullptr;
+      VX_CK(cudaMalloc(&p, bytes));
+      sc_allocs.push_back(p);
+      return p;
+    };
+    const hc3::Scratch sc = hc3::make_scratch(sc_alloc, R_hc, xd);
+
+    const int xq_types[] = {
+        static_cast<int>(T_VXQ_T2),   static_cast<int>(T_VXQ_T3),   static_cast<int>(T_VXQ_T4F),  static_cast<int>(T_VXQ_T6),
+        static_cast<int>(T_ATXQ_T2),  static_cast<int>(T_ATXQ_T3P5), static_cast<int>(T_ATXQ_T4), static_cast<int>(T_ATXQ_T4F),
+        static_cast<int>(T_ATXQ_T6),
+    };
+
+    for (int xtype : xq_types) {
+      const auto info = ggml_type_info(static_cast<uint32_t>(xtype));
+      const size_t bb = info->block_bytes;
+      const int64_t gu_rb = static_cast<int64_t>(*ggml_tensor_bytes(static_cast<uint32_t>(xtype), n_embd));
+      const int64_t dn_rb = static_cast<int64_t>(*ggml_tensor_bytes(static_cast<uint32_t>(xtype), n_ff));
+      const int64_t slab = static_cast<int64_t>(n_ff) * gu_rb;
+      const int64_t dn_slab = static_cast<int64_t>(n_embd) * dn_rb;
+      const int64_t blob_bytes = 2 * slab + dn_slab;
+
+      auto fill_xq = [&](std::vector<uint8_t>& buf, uint32_t salt) {
+        for (size_t i = 0; i < buf.size(); ++i) buf[i] = static_cast<uint8_t>((xrng() + salt) & 0xFFu);
+        for (size_t off = 0; off < buf.size(); off += bb) {
+          const uint16_t hs = static_cast<uint16_t>(0x1C00u + ((off / bb + salt) & 0x01FFu));
+          buf[off + 0] = static_cast<uint8_t>(hs & 0xFFu);
+          buf[off + 1] = static_cast<uint8_t>(hs >> 8);
+        }
+      };
+
+      std::vector<uint8_t> blob0(static_cast<size_t>(blob_bytes)), blob1(static_cast<size_t>(blob_bytes));
+      fill_xq(blob0, 17u);
+      fill_xq(blob1, 53u);
+      uint8_t* dblob0 = dev_copy(blob0.data(), blob0.size());
+      uint8_t* dblob1 = dev_copy(blob1.data(), blob1.size());
+
+      // 1) Bit-exact deq32_rt vs CPU quant::dequant_row
+      deq_rows_kernel<<<nr, 128>>>(xtype, dblob0, gu_rb, n_embd, dout);
+      VX_CK(cudaGetLastError());
+      std::vector<float> gd(static_cast<size_t>(nr) * n_embd), cd(static_cast<size_t>(nr) * n_embd);
+      VX_CK(cudaMemcpy(gd.data(), dout, gd.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      for (int r = 0; r < nr; ++r) {
+        quant::dequant_row(static_cast<uint32_t>(xtype), blob0.data() + static_cast<size_t>(r) * gu_rb,
+                           cd.data() + static_cast<size_t>(r) * n_embd, n_embd);
+      }
+      size_t deq_diffs = 0;
+      for (size_t i = 0; i < gd.size(); ++i) deq_diffs += (std::memcmp(&gd[i], &cd[i], 4) != 0);
+
+      // 2) Batch-invariant exact FP32 dense2 gemv2 (R=1 vs R=3) + CPU FP64 parity
+      double gemv_err = 0.0;
+      size_t gemv_inv_diffs = 0;
+      {
+        fitq_k::ScopedDenseDp4aDisable no_dp4a(true);
+        GemvArgs a1{};
+        a1.nseg = 1;
+        a1.seg[0] = {dblob0, gu_rb, nr, dy1, nr, EPI_NONE};
+        a1.total_rows = nr;
+        a1.ncols = n_embd;
+        a1.x = dx_g;
+        a1.ldx = n_embd;
+        a1.rows = 1;
+        dense::launch_gemv2(xtype, a1, 1, nullptr);
+        GemvArgs a3 = a1;
+        a3.seg[0].y = dy3;
+        a3.rows = R;
+        dense::launch_gemv2(xtype, a3, R, nullptr);
+        VX_CK(cudaGetLastError());
+        std::vector<float> hy1(nr), hy3(static_cast<size_t>(R) * nr);
+        VX_CK(cudaMemcpy(hy1.data(), dy1, hy1.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        VX_CK(cudaMemcpy(hy3.data(), dy3, hy3.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        for (int r = 0; r < nr; ++r) {
+          gemv_inv_diffs += (std::memcmp(&hy1[r], &hy3[r], 4) != 0);
+          double ref = 0.0, sa = 0.0;
+          for (int k = 0; k < n_embd; ++k) {
+            const double p = static_cast<double>(cd[static_cast<size_t>(r) * n_embd + k]) * hx_g[k];
+            ref += p;
+            sa += std::fabs(p);
+          }
+          gemv_err = std::max(gemv_err, std::fabs(static_cast<double>(hy1[r]) - ref) / std::max(sa, 1.0));
+        }
+      }
+
+      // 3) Exact FP32 dense2 routed experts (expert_gate_up2 + expert_down2) AND HC3 grouped dp4a (nc=4 & nc=1)
+      uint64_t hcp[8];
+      for (int c = 0; c < cells; ++c)
+        hcp[c] = reinterpret_cast<uint64_t>(((c % n_used) == 0) ? dblob0 : dblob1);
+      uint64_t* dcp = dev_copy(hcp, sizeof(hcp));
+
+      VX_CK(cudaMemset(ddbuf, 0, static_cast<size_t>(cells) * n_embd * sizeof(float)));
+      dense::launch_expert_gate_up2(xtype, dhdr_r, dcp, slab, dx_hc, xd, dhbuf, cells, nullptr);
+      dense::launch_expert_down2(xtype, dhdr_r, dcp, slab, dn_rb, dhbuf, xd, ddbuf, cells, nullptr);
+      VX_CK(cudaGetLastError());
+      std::vector<float> got_ex2(static_cast<size_t>(cells) * n_embd);
+      VX_CK(cudaMemcpy(got_ex2.data(), ddbuf, got_ex2.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+      VX_CK(cudaMemset(ddbuf, 0, static_cast<size_t>(cells) * n_embd * sizeof(float)));
+      hc3::launch(xtype, xtype, dhdr_r, dcp, slab, dn_rb, dx_hc, xd, dhbuf, ddbuf, cells, sc, nullptr, -1, true, false, nullptr);
+      VX_CK(cudaGetLastError());
+      std::vector<float> got_hc4(static_cast<size_t>(cells) * n_embd);
+      VX_CK(cudaMemcpy(got_hc4.data(), ddbuf, got_hc4.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+      VX_CK(cudaMemset(ddbuf, 0, static_cast<size_t>(n_used) * n_embd * sizeof(float)));
+      hc3::launch(xtype, xtype, dhdr_1, dcp, slab, dn_rb, dx_hc, xd, dhbuf, ddbuf, n_used, sc, nullptr, -1, true, false, nullptr);
+      VX_CK(cudaGetLastError());
+      std::vector<float> got_hc1(static_cast<size_t>(n_used) * n_embd);
+      VX_CK(cudaMemcpy(got_hc1.data(), ddbuf, got_hc1.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+      // 3b) Regression: fused route+prep (`launch_fused_route_prep_ep4` with `needs_r128_act`) + `skip_prep=true`
+      //     must match non-fused `skip_prep=false` bit-for-bit on VXQ/ATXQ!
+      double rel_frp = 0.0;
+      {
+        Dims xdf{};
+        xdf.H = n_embd;
+        xdf.ff = n_ff;
+        xdf.n_expert = 8;
+        xdf.n_used = 8;
+        std::vector<void*> frp_allocs;
+        auto frp_alloc = [&](size_t bytes) -> void* {
+          void* p = nullptr;
+          VX_CK(cudaMalloc(&p, bytes));
+          frp_allocs.push_back(p);
+          return p;
+        };
+        const hc3::Scratch sc_f = hc3::make_scratch(frp_alloc, 1, xdf);
+        std::vector<float> hrlog(8), hshl(1, 0.25f);
+        for (int e = 0; e < 8; ++e) hrlog[e] = 1.0f - 0.05f * static_cast<float>(e);
+        uint64_t hvptr[8];
+        for (int e = 0; e < 8; ++e) hvptr[e] = reinterpret_cast<uint64_t>((e & 1) ? dblob1 : dblob0);
+        float* d_rlog_f = dev_copy(hrlog.data(), hrlog.size() * sizeof(float));
+        float* d_shl_f = dev_copy(hshl.data(), hshl.size() * sizeof(float));
+        uint64_t* d_vptr_f = dev_copy(hvptr, sizeof(hvptr));
+        int32_t* d_ch_f = static_cast<int32_t*>(frp_alloc(8 * sizeof(int32_t)));
+        float* d_wt_f = static_cast<float*>(frp_alloc(8 * sizeof(float)));
+        float* d_sg_f = static_cast<float*>(frp_alloc(sizeof(float)));
+        uint64_t* d_cp_f = static_cast<uint64_t*>(frp_alloc(8 * sizeof(uint64_t)));
+        float* d_h_f = static_cast<float*>(frp_alloc(8 * n_ff * sizeof(float)));
+        float* d_d_fused = static_cast<float*>(frp_alloc(8 * n_embd * sizeof(float)));
+        float* d_d_plain = static_cast<float*>(frp_alloc(8 * n_embd * sizeof(float)));
+        VX_CK(cudaMemset(d_d_fused, 0, 8 * n_embd * sizeof(float)));
+        VX_CK(cudaMemset(d_d_plain, 0, 8 * n_embd * sizeof(float)));
+
+        hc3::launch_fused_route_prep_ep4(
+            1, dhdr_1, d_rlog_f, d_shl_f, 0, d_vptr_f, 0, 8,
+            d_ch_f, d_wt_f, d_sg_f, d_cp_f, nullptr, sc_f, dx_hc, xdf, nullptr,
+            hc3::needs_r128_act(xtype), nullptr, T_F32, false);
+        hc3::launch(xtype, xtype, dhdr_1, d_cp_f, slab, dn_rb, dx_hc, xdf, d_h_f, d_d_fused, 8, sc_f, nullptr, -1, true, true, nullptr);
+        hc3::launch(xtype, xtype, dhdr_1, d_cp_f, slab, dn_rb, dx_hc, xdf, d_h_f, d_d_plain, 8, sc_f, nullptr, -1, true, false, nullptr);
+        VX_CK(cudaGetLastError());
+        std::vector<float> hf(8 * n_embd), hp(8 * n_embd);
+        VX_CK(cudaMemcpy(hf.data(), d_d_fused, hf.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        VX_CK(cudaMemcpy(hp.data(), d_d_plain, hp.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        double se_f = 0.0, sr_f = 0.0;
+        for (size_t i = 0; i < hf.size(); ++i) {
+          const double d = static_cast<double>(hf[i]) - static_cast<double>(hp[i]);
+          se_f += d * d;
+          sr_f += static_cast<double>(hp[i]) * static_cast<double>(hp[i]);
+        }
+        rel_frp = std::sqrt(se_f / std::max(sr_f, 1e-12));
+        cudaFree(d_rlog_f);
+        cudaFree(d_shl_f);
+        cudaFree(d_vptr_f);
+        for (void* p : frp_allocs) cudaFree(p);
+      }
+
+      double rel_ex2 = 0.0, rel_hc4 = 0.0, rel_hc1 = 0.0;
+      for (int c : {0, 1, 5}) {
+        const int r = c / n_used;
+        const auto& b = ((c % n_used) == 0) ? blob0 : blob1;
+        std::vector<float> href(n_ff), wg(n_embd), wu(n_embd), wd(n_ff);
+        for (int j = 0; j < n_ff; ++j) {
+          quant::dequant_row(static_cast<uint32_t>(xtype), b.data() + static_cast<size_t>(j) * gu_rb, wg.data(), n_embd);
+          quant::dequant_row(static_cast<uint32_t>(xtype), b.data() + slab + static_cast<size_t>(j) * gu_rb, wu.data(), n_embd);
+          double dg = 0.0, du = 0.0;
+          for (int k = 0; k < n_embd; ++k) {
+            const double xv = hx_hc[static_cast<size_t>(r) * n_embd + k];
+            dg += static_cast<double>(wg[k]) * xv;
+            du += static_cast<double>(wu[k]) * xv;
+          }
+          href[j] = static_cast<float>((dg / (1.0 + std::exp(-dg))) * du);
+        }
+        double se_ex2 = 0.0, se_hc4 = 0.0, se_hc1 = 0.0, sr = 0.0;
+        for (int o = 0; o < n_embd; ++o) {
+          quant::dequant_row(static_cast<uint32_t>(xtype), b.data() + 2 * slab + static_cast<size_t>(o) * dn_rb, wd.data(), n_ff);
+          double dd = 0.0;
+          for (int j = 0; j < n_ff; ++j) dd += static_cast<double>(wd[j]) * static_cast<double>(href[j]);
+          const size_t idx = static_cast<size_t>(c) * n_embd + o;
+          const double d_ex = static_cast<double>(got_ex2[idx]) - dd;
+          const double d_h4 = static_cast<double>(got_hc4[idx]) - dd;
+          se_ex2 += d_ex * d_ex;
+          se_hc4 += d_h4 * d_h4;
+          if (c < n_used) {
+            const double d_h1 = static_cast<double>(got_hc1[idx]) - dd;
+            se_hc1 += d_h1 * d_h1;
+          }
+          sr += dd * dd;
+        }
+        rel_ex2 = std::max(rel_ex2, std::sqrt(se_ex2 / std::max(sr, 1e-12)));
+        rel_hc4 = std::max(rel_hc4, std::sqrt(se_hc4 / std::max(sr, 1e-12)));
+        if (c < n_used) rel_hc1 = std::max(rel_hc1, std::sqrt(se_hc1 / std::max(sr, 1e-12)));
+      }
+
+      // 4) MoE Group-GEMM prefill (`pf_launch` with `a.tiles`, `HILO=1` store & `HILO=0` weighted fixed-point combine)
+      PfTile htl{reinterpret_cast<uint64_t>(dblob0), 0, ntok_pf};
+      int32_t hnt[2] = {1, ntok_pf};
+      PfTile* dtl = dev_copy(&htl, sizeof(htl));
+      int32_t* dnt = dev_copy(hnt, sizeof(hnt));
+      PfGemmArgs ap{};
+      ap.row_bytes = gu_rb;
+      ap.M = n_ff;
+      ap.K = n_embd;
+      ap.xh = dxh;
+      ap.xl = dxl;
+      ap.xs = dxs;
+      ap.xsum = dxsum;
+      ap.tiles = dtl;
+      ap.n_tiles = dnt;
+      ap.order = dord;
+      ap.pos_x = 1;
+      ap.pos_o = 1;
+      ap.y = dpf;
+      ap.ldy = n_ff;
+      ap.hilo = 1;
+      ap.mode = PF_OUT_STORE;
+      const dim3 gpf(static_cast<unsigned>((n_ff + kPfRows - 1) / kPfRows), 1u);
+      VX_CK(cudaMemset(dpf, 0, static_cast<size_t>(ntok_pf) * n_ff * sizeof(float)));
+      pf_launch(static_cast<uint32_t>(xtype), ap, gpf, nullptr);
+      VX_CK(cudaGetLastError());
+      std::vector<float> hpf(static_cast<size_t>(ntok_pf) * n_ff);
+      VX_CK(cudaMemcpy(hpf.data(), dpf, hpf.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+      PfGemmArgs afx = ap;
+      afx.hilo = 0;
+      afx.xl = nullptr;
+      afx.mode = PF_OUT_FX;
+      afx.yfx = dyfx;
+      afx.wts = dwts;
+      VX_CK(cudaMemset(dyfx, 0, static_cast<size_t>(ntok_pf) * n_ff * sizeof(unsigned long long)));
+      pf_launch(static_cast<uint32_t>(xtype), afx, gpf, nullptr);
+      VX_CK(cudaGetLastError());
+      std::vector<unsigned long long> hfx(static_cast<size_t>(ntok_pf) * n_ff);
+      VX_CK(cudaMemcpy(hfx.data(), dyfx, hfx.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost));
+
+      double pf_se = 0.0, pf_fx_se = 0.0, pf_sr = 0.0;
+      std::vector<float> wrow_ref(n_embd);
+      for (int m = 0; m < n_ff; ++m) {
+        quant::dequant_row(static_cast<uint32_t>(xtype), blob0.data() + static_cast<size_t>(m) * gu_rb, wrow_ref.data(), n_embd);
+        for (int t = 0; t < ntok_pf; ++t) {
+          double ref = 0.0;
+          for (int k = 0; k < n_embd; ++k) ref += static_cast<double>(wrow_ref[k]) * hx_pf[static_cast<size_t>(t) * n_embd + k];
+          const size_t idx = static_cast<size_t>(t) * n_ff + m;
+          const double d1 = static_cast<double>(hpf[idx]) - ref;
+          const double got_fx = static_cast<double>(static_cast<long long>(hfx[idx])) / 68719476736.0;
+          const double d2 = got_fx - ref * 0.75;
+          pf_se += d1 * d1;
+          pf_fx_se += d2 * d2;
+          pf_sr += ref * ref;
+        }
+      }
+      const double rel_pf = std::sqrt(pf_se / std::max(pf_sr, 1e-12));
+      const double rel_fx = std::sqrt(pf_fx_se / std::max(pf_sr * 0.75 * 0.75, 1e-12));
+
+      const bool ok = (deq_diffs == 0) && (gemv_inv_diffs == 0) && (gemv_err < 1e-5) &&
+                      (rel_ex2 < 1e-4) && (rel_hc4 < 2.5e-2) && (rel_hc1 < 2.5e-2) &&
+                      (rel_frp < 1e-5) && (rel_pf < 2e-4) && (rel_fx < 1.5e-2);
+      ck.line(ok, std::format("xq-v22-moe {:9} deq={} inv={} gemv={:.2e} ex2={:.2e} hc3(4/1/frp)={:.2e}/{:.2e}/{:.2e} pf(hilo/fx)={:.2e}/{:.2e}",
+                              ggml_type_name(static_cast<uint32_t>(xtype)), deq_diffs, gemv_inv_diffs, gemv_err,
+                              rel_ex2, rel_hc4, rel_hc1, rel_frp, rel_pf, rel_fx));
+
+      cudaFree(dtl);
+      cudaFree(dnt);
+      cudaFree(dcp);
+      cudaFree(dblob0);
+      cudaFree(dblob1);
+    }
+
+    for (void* p : sc_allocs) cudaFree(p);
+    cudaFree(dhdr_r);
+    cudaFree(dhdr_1);
+    cudaFree(dord);
+    cudaFree(dwts);
+    cudaFree(dxh);
+    cudaFree(dxl);
+    cudaFree(dxs);
+    cudaFree(dxsum);
+    cudaFree(dout);
+    cudaFree(dy1);
+    cudaFree(dy3);
+    cudaFree(dhbuf);
+    cudaFree(ddbuf);
+    cudaFree(dpf);
+    cudaFree(dyfx);
+    cudaFree(dx_g);
+    cudaFree(dx_hc);
+    cudaFree(dx_pf);
+  }
+
 }  // namespace
 
 int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int device, int rows_per_tensor, bool timing) {
@@ -736,6 +1096,12 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
   VX_CK(cudaSetDevice(device));
   init_kcheck_tables();
   Checker ck;
+  if (const char* only_xq = std::getenv("VX_KCHECK_ONLY_XQ"); only_xq && *only_xq && std::atoi(only_xq) != 0) {
+    check_xq_v22_moe(ck, device);
+    VX_CK(cudaDeviceSynchronize());
+    std::printf("kernel check (XQ-only): %d failure(s)\n", ck.fails);
+    return ck.fails;
+  }
   std::mt19937 rng(1234);
   std::normal_distribution<float> nd(0.f, 1.f);
   std::map<std::pair<uint32_t, uint64_t>, const gguf::TensorInfo*> dense;
@@ -2732,6 +3098,203 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
     ck.line(worst_sh_rel < 1e-5,
             std::format("r4-shared-gu-silu-q8-r1 (K=2048,2560) vs gemv2+silu rel-L2 {:.2e}", worst_sh_rel));
   }
+  // VTQ quadpair (QP) routed experts vs the canonical layout; the swapped control proves a layout mix-up is detected
+  for (const auto& [qH, qff] : {std::pair<int, int>{2560, 640}, std::pair<int, int>{2048, 512}}) {
+    Dims qd{};
+    qd.H = qH, qd.ff = qff, qd.n_expert = 2, qd.n_used = 2;
+    const int qR = 2, qC = qR * qd.n_used;
+    std::mt19937 qrng(0x56545150u + static_cast<uint32_t>(qH));
+    std::normal_distribution<float> qnd(0.0f, 0.5f);
+    std::vector<float> qx(static_cast<size_t>(qR) * qH);
+    for (float& v : qx) v = qnd(qrng);
+    float* dqx = dev_copy(qx.data(), qx.size() * sizeof(float));
+    float *dqh = nullptr, *dqy = nullptr;
+    VX_CK(cudaMalloc(&dqh, static_cast<size_t>(qC) * qff * sizeof(float)));
+    VX_CK(cudaMalloc(&dqy, static_cast<size_t>(qC) * qH * sizeof(float)));
+    exec::WindowHeader qhdr{qR, 1, 1, 0};
+    exec::WindowHeader* dqhdr = dev_copy(&qhdr, sizeof(qhdr));
+    for (int ftype : {static_cast<int>(T_VTQ_T2), static_cast<int>(T_VTQ_T2P5), static_cast<int>(T_VTQ_T3),
+                      static_cast<int>(T_VTQ_T3P5), static_cast<int>(T_VTQ_T4), static_cast<int>(T_VTQ_T5)}) {
+      const int64_t gu_rb = static_cast<int64_t>(*ggml_tensor_bytes(static_cast<uint32_t>(ftype), qH));
+      const int64_t dn_rb = static_cast<int64_t>(*ggml_tensor_bytes(static_cast<uint32_t>(ftype), qff));
+      const int64_t slab = gu_rb * qff;
+      const size_t blob = static_cast<size_t>(2 * slab + dn_rb * qH), bb = ggml_type_info(static_cast<uint32_t>(ftype))->block_bytes;
+      uint64_t cells_cn[4], cells_qp[4];
+      std::vector<uint8_t*> owned;
+      for (int e = 0; e < 2; ++e) {
+        std::vector<uint8_t> cn(blob), qp(blob);
+        for (auto& v : cn) v = static_cast<uint8_t>(qrng() & 0xffu);
+        for (size_t off = 0; off < blob; off += bb) {
+          const uint16_t sc = static_cast<uint16_t>(0x2000u + ((off / bb + static_cast<size_t>(e) * 37u) & 0x01ffu));
+          cn[off] = static_cast<uint8_t>(sc & 0xffu), cn[off + 1] = static_cast<uint8_t>(sc >> 8);
+        }
+        quant::vtq::pack_vtq_matrix_qp(ftype, cn.data(), gu_rb, qp.data(), qff, qH >> 7);
+        quant::vtq::pack_vtq_matrix_qp(ftype, cn.data() + slab, gu_rb, qp.data() + slab, qff, qH >> 7);
+        quant::vtq::pack_vtq_matrix_qp(ftype, cn.data() + 2 * slab, dn_rb, qp.data() + 2 * slab, qH, qff >> 7);
+        owned.push_back(dev_copy(cn.data(), blob));
+        owned.push_back(dev_copy(qp.data(), blob));
+        for (int c = e; c < qC; c += 2)
+          cells_cn[c] = reinterpret_cast<uint64_t>(owned[owned.size() - 2]), cells_qp[c] = reinterpret_cast<uint64_t>(owned.back());
+      }
+      uint64_t* dcn = dev_copy(cells_cn, sizeof(cells_cn));
+      uint64_t* dqp = dev_copy(cells_qp, sizeof(cells_qp));
+      auto run = [&](const uint64_t* cp, bool sp, std::vector<float>& hv, std::vector<float>& yv) {
+        VX_CK(cudaMemset(dqh, 0, static_cast<size_t>(qC) * qff * sizeof(float)));
+        VX_CK(cudaMemset(dqy, 0, static_cast<size_t>(qC) * qH * sizeof(float)));
+        dense::launch_expert_gate_up2(ftype, dqhdr, cp, slab, dqx, qd, dqh, qC, nullptr, nullptr, sp);
+        dense::launch_expert_down2(ftype, dqhdr, cp, slab, dn_rb, dqh, qd, dqy, qC, nullptr, sp);
+        VX_CK(cudaGetLastError());
+        hv.resize(static_cast<size_t>(qC) * qff), yv.resize(static_cast<size_t>(qC) * qH);
+        VX_CK(cudaMemcpy(hv.data(), dqh, hv.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        VX_CK(cudaMemcpy(yv.data(), dqy, yv.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      };
+      auto rel = [](const std::vector<float>& a, const std::vector<float>& ref) {
+        double se = 0.0, sr = 0.0;
+        for (size_t i = 0; i < ref.size(); ++i) {
+          const double dv = static_cast<double>(a[i]) - ref[i];
+          se += dv * dv, sr += static_cast<double>(ref[i]) * ref[i];
+        }
+        return sr > 0.0 ? std::sqrt(se / sr) : std::numeric_limits<double>::infinity();
+      };
+      std::vector<float> h_cn, y_cn, h_qp, y_qp, h_x, y_x;
+      run(dcn, false, h_cn, y_cn);
+      run(dqp, true, h_qp, y_qp);
+      run(dqp, false, h_x, y_x);
+      const double e_h = rel(h_qp, h_cn), e_y = rel(y_qp, y_cn), e_x = rel(y_x, y_cn);
+      ck.line(e_h < 5e-6 && e_y < 5e-6 && !(e_x < 1e-2),
+              std::format("vtq-qp-expert {:8} {}x{} vs canonical rel-L2 gate/up {:.2e}, down {:.2e}, swapped control {:.2e}",
+                          ggml_type_name(static_cast<uint32_t>(ftype)), qH, qff, e_h, e_y, e_x));
+      for (uint8_t* p : owned) cudaFree(p);
+      cudaFree(dcn), cudaFree(dqp);
+    }
+    cudaFree(dqx), cudaFree(dqh), cudaFree(dqy), cudaFree(dqhdr);
+  }
+#if defined(CX_ARCH_PACK_VOLTA)
+  // Volta sm_70 INT8-activation VTQ quadpair HC3 (launch_volta_vtq_qp: fused prep+quant, R<=2 sk4_r1, R>=3 qp HMMA/dp4a)
+  if (dense::tc2x::tx_is_sm70() && hc3::env_on()) {
+    int vtq_sms = 0;
+    VX_CK(cudaDeviceGetAttribute(&vtq_sms, cudaDevAttrMultiProcessorCount, device));
+    const int saved_hc3 = hc3::g_expert_hc3;
+    hc3::g_expert_hc3 = 1;
+    for (const auto& [qH, qff] : {std::pair<int, int>{2560, 640}, std::pair<int, int>{2048, 512}}) {
+      Dims qd{};
+      qd.H = qH, qd.ff = qff, qd.n_expert = 2, qd.n_used = 2;
+      constexpr int kMaxR = 4;
+      const int maxC = kMaxR * qd.n_used;
+      std::mt19937 qrng(0x56544843u + static_cast<uint32_t>(qH));
+      std::normal_distribution<float> qnd(0.0f, 0.5f);
+      std::vector<float> qx(static_cast<size_t>(kMaxR) * qH);
+      for (float& v : qx) v = qnd(qrng);
+      float* dqx = dev_copy(qx.data(), qx.size() * sizeof(float));
+      float *dqh = nullptr, *dqy_ref = nullptr, *dqy_hc3 = nullptr;
+      VX_CK(cudaMalloc(&dqh, static_cast<size_t>(maxC) * qff * sizeof(float)));
+      VX_CK(cudaMalloc(&dqy_ref, static_cast<size_t>(maxC) * qH * sizeof(float)));
+      VX_CK(cudaMalloc(&dqy_hc3, static_cast<size_t>(maxC) * qH * sizeof(float)));
+      std::vector<void*> sc_owned;
+      const hc3::Scratch sc = hc3::make_scratch(
+          [&](size_t n) {
+            void* p = nullptr;
+            VX_CK(cudaMalloc(&p, n + 256));
+            sc_owned.push_back(p);
+            return p;
+          },
+          kMaxR, qd);
+      const std::pair<int, int> fmt_pairs[] = {
+          {T_VTQ_T2, T_VTQ_T2},     {T_VTQ_T2P5, T_VTQ_T2P5}, {T_VTQ_T3, T_VTQ_T3}, {T_VTQ_T3P5, T_VTQ_T3P5},
+          {T_VTQ_T4, T_VTQ_T4},     {T_VTQ_T5, T_VTQ_T5},     {T_VTQ_T2, T_VTQ_T3},
+      };
+      for (const auto& [gu_t, dn_t] : fmt_pairs) {
+        const int64_t gu_rb = static_cast<int64_t>(*ggml_tensor_bytes(static_cast<uint32_t>(gu_t), qH));
+        const int64_t dn_rb = static_cast<int64_t>(*ggml_tensor_bytes(static_cast<uint32_t>(dn_t), qff));
+        const int64_t slab = gu_rb * qff;
+        const size_t blob = static_cast<size_t>(2 * slab + dn_rb * qH);
+        const size_t gu_bb = ggml_type_info(static_cast<uint32_t>(gu_t))->block_bytes;
+        const size_t dn_bb = ggml_type_info(static_cast<uint32_t>(dn_t))->block_bytes;
+        std::vector<uint8_t*> owned;
+        uint8_t *cn_dev[2] = {}, *qp_dev[2] = {};
+        for (int e = 0; e < 2; ++e) {
+          std::vector<uint8_t> cn(blob), qp(blob);
+          for (auto& v : cn) v = static_cast<uint8_t>(qrng() & 0xffu);
+          for (size_t off = 0; off < static_cast<size_t>(2 * slab); off += gu_bb) {
+            const uint16_t sc_h = static_cast<uint16_t>(0x2000u + ((off / gu_bb + static_cast<size_t>(e) * 37u) & 0x01ffu));
+            cn[off] = static_cast<uint8_t>(sc_h & 0xffu), cn[off + 1] = static_cast<uint8_t>(sc_h >> 8);
+          }
+          for (size_t off = static_cast<size_t>(2 * slab); off < blob; off += dn_bb) {
+            const uint16_t sc_h = static_cast<uint16_t>(0x2000u + (((off - static_cast<size_t>(2 * slab)) / dn_bb +
+                                                                    static_cast<size_t>(e) * 53u) & 0x01ffu));
+            cn[off] = static_cast<uint8_t>(sc_h & 0xffu), cn[off + 1] = static_cast<uint8_t>(sc_h >> 8);
+          }
+          quant::vtq::pack_vtq_matrix_qp(gu_t, cn.data(), gu_rb, qp.data(), qff, qH >> 7);
+          quant::vtq::pack_vtq_matrix_qp(gu_t, cn.data() + slab, gu_rb, qp.data() + slab, qff, qH >> 7);
+          quant::vtq::pack_vtq_matrix_qp(dn_t, cn.data() + 2 * slab, dn_rb, qp.data() + 2 * slab, qH, qff >> 7);
+          cn_dev[e] = dev_copy(cn.data(), blob);
+          qp_dev[e] = dev_copy(qp.data(), blob);
+          owned.push_back(cn_dev[e]);
+          owned.push_back(qp_dev[e]);
+        }
+        // R=1 (nc=1,1) & R=2 (nc=2,2) take cells {0,1,0,1}; R=4 routes 6 cells to exp 0 (nc=6 HMMA) and 2 to exp 1 (nc=2 dp4a).
+        const int route_r2[4] = {0, 1, 0, 1};
+        const int route_r4[8] = {0, 1, 0, 0, 0, 1, 0, 0};
+        auto rel_slice = [](const std::vector<float>& a, const std::vector<float>& ref, size_t n) {
+          double se = 0.0, sr = 0.0;
+          for (size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(a[i])) return std::numeric_limits<double>::infinity();
+            const double dv = static_cast<double>(a[i]) - ref[i];
+            se += dv * dv, sr += static_cast<double>(ref[i]) * ref[i];
+          }
+          return sr > 0.0 ? std::sqrt(se / sr) : std::numeric_limits<double>::infinity();
+        };
+        auto run_case = [&](int Rcur, const int* route, int sms_arg, std::vector<float>& y_ref,
+                            std::vector<float>& y_got) -> bool {
+          const int Ccur = Rcur * qd.n_used;
+          uint64_t hcp_cn[8] = {}, hcp_qp[8] = {};
+          for (int c = 0; c < Ccur; ++c) {
+            hcp_cn[c] = reinterpret_cast<uint64_t>(cn_dev[route[c]]);
+            hcp_qp[c] = reinterpret_cast<uint64_t>(qp_dev[route[c]]);
+          }
+          exec::WindowHeader wh{Rcur, 1, 1, 0};
+          exec::WindowHeader* dwh = dev_copy(&wh, sizeof(wh));
+          uint64_t* dcn = dev_copy(hcp_cn, static_cast<size_t>(Ccur) * sizeof(uint64_t));
+          uint64_t* dqp = dev_copy(hcp_qp, static_cast<size_t>(Ccur) * sizeof(uint64_t));
+          VX_CK(cudaMemset(dqh, 0, static_cast<size_t>(Ccur) * qff * sizeof(float)));
+          VX_CK(cudaMemset(dqy_ref, 0, static_cast<size_t>(Ccur) * qH * sizeof(float)));
+          VX_CK(cudaMemset(dqy_hc3, 0, static_cast<size_t>(Ccur) * qH * sizeof(float)));
+          dense::launch_expert_gate_up2(gu_t, dwh, dcn, slab, dqx, qd, dqh, Ccur, nullptr, nullptr, false);
+          dense::launch_expert_down2(dn_t, dwh, dcn, slab, dn_rb, dqh, qd, dqy_ref, Ccur, nullptr, false);
+          const bool ok = hc3::launch_volta_vtq_qp(gu_t, dn_t, dwh, dqp, slab, dqx, qd, dqy_hc3, Ccur, sc, nullptr, sms_arg);
+          VX_CK(cudaGetLastError());
+          y_ref.resize(static_cast<size_t>(Ccur) * qH);
+          y_got.resize(static_cast<size_t>(Ccur) * qH);
+          VX_CK(cudaMemcpy(y_ref.data(), dqy_ref, y_ref.size() * sizeof(float), cudaMemcpyDeviceToHost));
+          VX_CK(cudaMemcpy(y_got.data(), dqy_hc3, y_got.size() * sizeof(float), cudaMemcpyDeviceToHost));
+          cudaFree(dwh), cudaFree(dcn), cudaFree(dqp);
+          return ok;
+        };
+        std::vector<float> ref1, got1, ref2, got2, ref4, got4, ref4_alt, got4_alt;
+        const bool ok1 = run_case(1, route_r2, vtq_sms, ref1, got1);
+        const bool ok2 = run_case(2, route_r2, vtq_sms, ref2, got2);
+        const bool ok4 = run_case(4, route_r4, vtq_sms, ref4, got4);
+        const bool ok4_alt = run_case(4, route_r4, 28, ref4_alt, got4_alt);
+        const double e_r1 = rel_slice(got1, ref1, ref1.size());
+        const double e_r2 = rel_slice(got2, ref2, ref2.size());
+        const double e_r4 = rel_slice(got4, ref4, ref4.size());
+        // Cells 0..2 share identical (row, expert) assignments between R=2 (sk4_r1 dp4a) and R=4 (qp HMMA + dp4a).
+        const double e_sk4_qp = rel_slice(got2, got4, static_cast<size_t>(3) * qH);
+        size_t sm_diffs = 0;
+        for (size_t i = 0; i < got4.size(); ++i) sm_diffs += std::memcmp(&got4[i], &got4_alt[i], 4) != 0;
+        ck.line(ok1 && ok2 && ok4 && ok4_alt && e_r1 < 2.5e-2 && e_r2 < 2.5e-2 && e_r4 < 2.5e-2 &&
+                    e_sk4_qp < 1e-4 && sm_diffs == 0,
+                std::format("vtq-qp-hc3 {:8}->{:8} {}x{} vs canonical FP32 rel-L2 R=1 {:.2e}, R=2(sk4) {:.2e}, R=4(qp) {:.2e}, sk4-vs-qp {:.2e}, sm-diffs {}",
+                            ggml_type_name(static_cast<uint32_t>(gu_t)), ggml_type_name(static_cast<uint32_t>(dn_t)),
+                            qH, qff, e_r1, e_r2, e_r4, e_sk4_qp, sm_diffs));
+        for (uint8_t* p : owned) cudaFree(p);
+      }
+      for (void* p : sc_owned) cudaFree(p);
+      cudaFree(dqx), cudaFree(dqh), cudaFree(dqy_ref), cudaFree(dqy_hc3);
+    }
+    hc3::g_expert_hc3 = saved_hc3;
+  }
+#endif
   // Ampere sm_80+ native zero-shuffle S4 Prefill T64/Dynamic-NB parity check (GGML + FITQ, sk2 ntok=12 & shared ntok=53)
   {
     const int M = 192, K = 512, Nmax = 53;
@@ -2788,6 +3351,13 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
       const bool is_fq = quant::fitq::is_fitq(static_cast<int>(ftype));
       const bool is_vq = quant::vtq::is_vtq(static_cast<int>(ftype));
 
+      uint8_t* dw_qp = nullptr;  // the same VTQ matrix as quadpair super-tiles
+      if (is_vq) {
+        std::vector<uint8_t> hq(hw.size());
+        quant::vtq::pack_vtq_matrix_qp(static_cast<int>(ftype), hw.data(), rb, hq.data(), M, K >> 7);
+        dw_qp = dev_copy(hq.data(), hq.size());
+      }
+      double e_qp = 0.0, e_qp_hi = 0.0;
       double e_sk2 = 0.0, e_sh = 0.0, e_hi = 0.0;
       bool ran = false;
       for (int ntok : {12, 53}) {
@@ -2876,6 +3446,25 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
             seh += dv * dv;
           }
           e_hi = std::max(e_hi, std::sqrt(seh / std::max(sr, 1e-12)));
+          PfTile qtl{reinterpret_cast<uint64_t>(dw_qp), 0, ntok};
+          PfTile* dqtl = dev_copy(&qtl, sizeof(qtl));
+          for (int hi : {1, 0}) {
+            PfGemmArgs a_qp = hi ? a_t64 : a_hi;
+            a_qp.tiles = dqtl;
+            a_qp.fitq_sp = 1;
+            VX_CK(cudaMemset(dy_t64, 0, static_cast<size_t>(ntok) * M * sizeof(float)));
+            const bool qp_ran = pf_launch_ampere_t64_kcheck(ftype, a_qp, g_t64, nullptr);
+            VX_CK(cudaGetLastError());
+            VX_CK(cudaMemcpy(ht.data(), dy_t64, ht.size() * sizeof(float), cudaMemcpyDeviceToHost));
+            double seq = qp_ran ? 0.0 : std::numeric_limits<double>::infinity();
+            for (size_t i = 0; i < hr.size(); ++i) {
+              const double dv = static_cast<double>(ht[i]) - static_cast<double>(hr[i]);
+              seq += dv * dv;
+            }
+            double& worst = hi ? e_qp : e_qp_hi;
+            worst = std::max(worst, std::sqrt(seq / std::max(sr, 1e-12)));
+          }
+          cudaFree(dqtl);
         }
         cudaFree(dtl);
         cudaFree(dnt);
@@ -2885,6 +3474,9 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
           ck.line(e_sk2 < 1e-4 && e_sh < 1e-4 && e_hi < 5e-3,
                   std::format("volta-pf-vtq-t64 {:8} 192x512 canonical rel-L2 sk2(12) {:.2e}, shared(53) {:.2e}, 4way-hi {:.2e}",
                               ggml_type_name(ftype), e_sk2, e_sh, e_hi));
+          ck.line(e_qp < 1e-4 && e_qp_hi < 5e-3,
+                  std::format("volta-pf-vtq-t64 {:8} 192x512 quadpair rel-L2 hilo {:.2e}, 4way-hi {:.2e}",
+                              ggml_type_name(ftype), e_qp, e_qp_hi));
         } else {
           ck.line(e_sk2 < 1e-4 && e_sh < 1e-4,
                   std::format("ampere-pf-t64 {:8} 192x512 zero-shfl m16n8k16 rel-L2 sk2(12) {:.2e}, shared(53) {:.2e}",
@@ -2892,6 +3484,7 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
         }
       }
       cudaFree(dw);
+      if (dw_qp) cudaFree(dw_qp);
     };
 
     for (uint32_t ft : {static_cast<uint32_t>(T_Q8_0), static_cast<uint32_t>(T_Q6_K),
@@ -4585,6 +5178,333 @@ int kernel_check(const gguf::ModelFiles& mf, const model::ModelBinding& mb, int 
   }
 #endif
 
+  check_xq_v22_moe(ck, device);
+
+  // Phase 1 Deliverable 4: 100% lossless 2-bit unshrunk head_proxy parity (V=64K & V=248K, peaked/near-tie/flat)
+  {
+    auto run_head_proxy_case = [&](int V, int H, int R) {
+      std::mt19937 hp_rng(0x2B17A001u ^ static_cast<uint32_t>(V));
+      std::normal_distribution<float> nd(0.0f, 0.25f);
+      std::vector<__half> hw(static_cast<size_t>(V) * H);
+      for (size_t i = 0; i < hw.size(); ++i) hw[i] = __float2half_rn(nd(hp_rng));
+      std::vector<__half> hx(static_cast<size_t>(R) * H);
+      for (size_t i = 0; i < hx.size(); ++i) hx[i] = __float2half_rn(nd(hp_rng));
+
+      // Construct diverse rows:
+      //   r=0: peaked clear winner + distinct top-8 (exercises fast screened <=64 rescore path!)
+      //   r=1: near-tie top-4 within 0.15 of max (exercises exact candidate tie ordering!)
+      //   r=2: flat / 80-way tie within kDelta (exercises automatic overflow -> exact full-vocab fallback!)
+      //   r>=3: additional peaked random rows
+      const float peak_gain = (H >= 256) ? 1.0f : (256.0f / static_cast<float>(H));
+      for (int r = 0; r < R; ++r) {
+        if (r == 0 || r >= 3) {
+          const int win_v = (131 + r * 4099) % V;
+          for (int k = 0; k < H; ++k) {
+            const float xv = __half2float(hx[static_cast<size_t>(r) * H + k]);
+            hw[static_cast<size_t>(win_v) * H + k] = __float2half_rn(xv * (0.9f * peak_gain));
+            hw[static_cast<size_t>((win_v + 17) % V) * H + k] = __float2half_rn(xv * (0.7f * peak_gain));
+            hw[static_cast<size_t>((win_v + 53) % V) * H + k] = __float2half_rn(xv * (0.55f * peak_gain));
+          }
+        } else if (r == 1) {
+          const int base_v = (V / 2) + 77;
+          const float scales[4] = {0.82f * peak_gain, 0.815f * peak_gain, 0.810f * peak_gain, 0.805f * peak_gain};
+          for (int c = 0; c < 4; ++c) {
+            const int vv = (base_v + c * 1013) % V;
+            for (int k = 0; k < H; ++k) {
+              const float xv = __half2float(hx[static_cast<size_t>(r) * H + k]);
+              hw[static_cast<size_t>(vv) * H + k] = __float2half_rn(xv * scales[c]);
+            }
+          }
+        } else if (r == 2) {
+          // Zero out x except first 32 dims, set 80 vocab rows near-equal -> guarantees overflow fallback!
+          for (int k = 0; k < H; ++k) hx[static_cast<size_t>(r) * H + k] = __float2half_rn(k < 32 ? 0.5f : 0.0f);
+          for (int c = 0; c < 80; ++c) {
+            const int vv = 1000 + c * 17;
+            const float wv = 0.70f - 0.001f * static_cast<float>(c);
+            for (int k = 0; k < 32; ++k) hw[static_cast<size_t>(vv) * H + k] = __float2half_rn(wv);
+          }
+        }
+      }
+
+      // Compute exact CPU FP32-accumulated FP16 reference top-8 for every row
+      constexpr int kTopKTest = 8;
+      std::vector<int32_t> ref_ids(static_cast<size_t>(R) * kTopKTest, -1);
+      std::vector<float> ref_vals(static_cast<size_t>(R) * kTopKTest, -1e38f);
+      for (int r = 0; r < R; ++r) {
+        std::vector<float> xr(H);
+        for (int k = 0; k < H; ++k) xr[k] = __half2float(hx[static_cast<size_t>(r) * H + k]);
+        std::vector<std::pair<float, int32_t>> top(kTopKTest, {-1e38f, V});
+        for (int v = 0; v < V; ++v) {
+          const __half* wr = hw.data() + static_cast<size_t>(v) * H;
+          float acc = 0.0f;
+          for (int k = 0; k < H; ++k) acc = std::fma(__half2float(wr[k]), xr[k], acc);
+          if (acc > top[kTopKTest - 1].first || (acc == top[kTopKTest - 1].first && v < top[kTopKTest - 1].second)) {
+            int pos = kTopKTest - 1;
+            while (pos > 0 && (acc > top[pos - 1].first || (acc == top[pos - 1].first && v < top[pos - 1].second))) {
+              top[pos] = top[pos - 1];
+              --pos;
+            }
+            top[pos] = {acc, v};
+          }
+        }
+        for (int k = 0; k < kTopKTest; ++k) {
+          ref_vals[static_cast<size_t>(r) * kTopKTest + k] = top[k].first;
+          ref_ids[static_cast<size_t>(r) * kTopKTest + k] = top[k].second;
+        }
+      }
+
+      __half *d_w = nullptr, *d_x = nullptr;
+      float *d_tv1 = nullptr, *d_tv8 = nullptr;
+      int32_t *d_ti1 = nullptr, *d_ti8 = nullptr;
+      VX_CK(cudaMalloc(&d_w, hw.size() * sizeof(__half)));
+      VX_CK(cudaMalloc(&d_x, hx.size() * sizeof(__half)));
+      VX_CK(cudaMalloc(&d_tv1, static_cast<size_t>(R) * sizeof(float)));
+      VX_CK(cudaMalloc(&d_ti1, static_cast<size_t>(R) * sizeof(int32_t)));
+      VX_CK(cudaMalloc(&d_tv8, static_cast<size_t>(R) * kTopKTest * sizeof(float)));
+      VX_CK(cudaMalloc(&d_ti8, static_cast<size_t>(R) * kTopKTest * sizeof(int32_t)));
+      VX_CK(cudaMemcpy(d_w, hw.data(), hw.size() * sizeof(__half), cudaMemcpyHostToDevice));
+      VX_CK(cudaMemcpy(d_x, hx.data(), hx.size() * sizeof(__half), cudaMemcpyHostToDevice));
+
+      vx::spec::head_proxy::HeadProxy proxy;
+      VX_CK(proxy.build_from_f16(d_w, V, H, R, nullptr));
+      VX_CK(proxy.screen_and_rescore(d_w, d_x, R, 1, d_tv1, d_ti1, nullptr));
+      std::vector<uint32_t> h_ov1(R, 0);
+      VX_CK(cudaMemcpy(h_ov1.data(), proxy.d_overflow, static_cast<size_t>(R) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+      VX_CK(proxy.screen_and_rescore(d_w, d_x, R, kTopKTest, d_tv8, d_ti8, nullptr));
+      VX_CK(cudaDeviceSynchronize());
+
+      std::vector<int32_t> got_i1(R), got_i8(static_cast<size_t>(R) * kTopKTest);
+      std::vector<float> got_v1(R), got_v8(static_cast<size_t>(R) * kTopKTest);
+      VX_CK(cudaMemcpy(got_i1.data(), d_ti1, static_cast<size_t>(R) * sizeof(int32_t), cudaMemcpyDeviceToHost));
+      VX_CK(cudaMemcpy(got_v1.data(), d_tv1, static_cast<size_t>(R) * sizeof(float), cudaMemcpyDeviceToHost));
+      VX_CK(cudaMemcpy(got_i8.data(), d_ti8, got_i8.size() * sizeof(int32_t), cudaMemcpyDeviceToHost));
+      VX_CK(cudaMemcpy(got_v8.data(), d_tv8, got_v8.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+      int top1_mis = 0, topk_mis = 0;
+      float max_val_err = 0.0f;
+      for (int r = 0; r < R; ++r) {
+        if (got_i1[r] != ref_ids[static_cast<size_t>(r) * kTopKTest]) ++top1_mis;
+        max_val_err = std::max(max_val_err, std::fabs(got_v1[r] - ref_vals[static_cast<size_t>(r) * kTopKTest]));
+        for (int k = 0; k < kTopKTest; ++k) {
+          const size_t idx = static_cast<size_t>(r) * kTopKTest + k;
+          if (got_i8[idx] != ref_ids[idx]) ++topk_mis;
+          max_val_err = std::max(max_val_err, std::fabs(got_v8[idx] - ref_vals[idx]));
+        }
+      }
+      const bool ok = (top1_mis == 0 && topk_mis == 0 && max_val_err < 1e-3f && h_ov1[0] == 0u && h_ov1[2] == 1u);
+      ck.line(ok, std::format("head-proxy-2bit-lossless V={} H={} R={}: top1_mis={}, top8_mis={}, max_err={:.2e}, fast_screen_r0={}, ov_fallback_r2={}",
+                              V, H, R, top1_mis, topk_mis, max_val_err, h_ov1[0] == 0u ? 1 : 0, h_ov1[2] != 0u ? 1 : 0));
+      proxy.destroy();
+      cudaFree(d_ti8);
+      cudaFree(d_tv8);
+      cudaFree(d_ti1);
+      cudaFree(d_tv1);
+      cudaFree(d_x);
+      cudaFree(d_w);
+    };
+    run_head_proxy_case(65536, 256, 4);
+    run_head_proxy_case(248320, 128, 4);
+  }
+
+  // Phase 1 Deliverable 4: Fused 32-slice Pass-1 penalty & grammar bitmask parity vs single-CTA ds_build
+  {
+    const int tp_fails = engine_kcheck_topk_sliced_parity(device);
+    ck.fails += tp_fails;
+  }
+
+  // Silicon Atlas Wave 4: Blackwell TMA Reduce-Add Split-K + Datacenter tcgen05/TMEM fail-closed verification
+#if defined(CX_ARCH_PACK_BLACKWELL)
+  ck.fails += vx::arch::blackwell::run_blackwell_wave4_kcheck(device);
+#else
+  {
+    const auto info = vx::gpu::query_device_exec_info(device);
+    const auto caps = vx::arch::blackwell::query_blackwell_silicon_caps(
+        info.cc_major, info.cc_minor, info.acc_f32_halved, info.optin_smem_bytes);
+    const bool has_tma_bin = vx::arch::blackwell::compiled_binary_has_tma_reduce_add();
+    const auto p_det = vx::arch::blackwell::plan_blackwell_splitk_tma_reduce(
+        info.cc, has_tma_bin, /*det_mode=*/true, /*split_k=*/4, /*n_segs=*/1,
+        /*elem_bytes=*/4, 0x1000u, 8, 256, 256, /*accumulate=*/false, /*linear_epilogue=*/true);
+    const auto p_live = vx::arch::blackwell::plan_blackwell_splitk_tma_reduce(
+        info.cc, has_tma_bin, /*det_mode=*/false, /*split_k=*/4, /*n_segs=*/1,
+        /*elem_bytes=*/4, 0x1000u, 8, 256, 256, /*accumulate=*/false, /*linear_epilogue=*/true);
+    const bool ok_w4 = !p_det.use_tma_reduce &&
+                       (info.cc >= 90 ? (caps.has_tma_reduce_add && (p_live.use_tma_reduce == has_tma_bin))
+                                      : (!caps.has_tma_reduce_add && !has_tma_bin && !p_live.use_tma_reduce)) &&
+                       (caps.has_tcgen05 == (info.cc == 100 || info.cc == 103));
+    ck.line(ok_w4, std::format("wave4-tma-reduce-fail-closed cc={}.{} tma_bin={} det_reject={} tcgen05={}",
+                               info.cc_major, info.cc_minor, has_tma_bin ? 1 : 0, p_det.reject_reason,
+                               caps.has_tcgen05 ? 1 : 0));
+  }
+#endif
+#if defined(CX_ARCH_PACK_VOLTA)
+  // Volta Q8S (Dec<T_Q8S> + gemv2<T_Q8S>) vs FP64 reference
+  if (dense::tc2x::tx_is_sm70()) {
+    const int K_q8s = 2048, M_q8s = 512, R_q8s = 16;
+    const int64_t rb_q8s = (K_q8s / 32) * 34;
+    std::vector<uint8_t> h_q8(static_cast<size_t>(M_q8s) * rb_q8s);
+    for (int r = 0; r < M_q8s; ++r) {
+      for (int b = 0; b < K_q8s / 32; ++b) {
+        uint8_t* blk = h_q8.data() + static_cast<size_t>(r) * rb_q8s + b * 34;
+        const __half dh = __float2half((0.02f + 0.08f * static_cast<float>((r * 7 + b * 13) % 19) / 19.f) *
+                                       (((r + b) & 1) ? 1.f : -1.f));
+        std::memcpy(blk, &dh, 2);
+        for (int j = 0; j < 32; ++j) {
+          const int qv = static_cast<int>((r * 31 + b * 17 + j * 11) % 251) - 125;
+          blk[2 + j] = static_cast<uint8_t>(static_cast<int8_t>(qv));
+        }
+      }
+    }
+    std::vector<uint8_t> h_q8s(h_q8.size());
+    {
+      const int nsb = K_q8s / 256;
+      for (int r = 0; r < M_q8s; ++r) {
+        const uint8_t* srow = h_q8.data() + static_cast<size_t>(r) * rb_q8s;
+        uint8_t* drow = h_q8s.data() + static_cast<size_t>(r) * rb_q8s;
+        for (int sb = 0; sb < nsb; ++sb) {
+          const uint8_t* sp = srow + static_cast<size_t>(sb) * 272;
+          uint8_t* dp = drow + static_cast<size_t>(sb) * 272;
+          for (int b = 0; b < 8; ++b) {
+            std::memcpy(dp + 256 + b * 2, sp + b * 34, 2);
+            std::memcpy(dp + b * 32, sp + b * 34 + 2, 32);
+          }
+        }
+      }
+    }
+    std::vector<float> h_wf(static_cast<size_t>(M_q8s) * K_q8s);
+    for (int r = 0; r < M_q8s; ++r) {
+      quant::dequant_row(T_Q8_0, h_q8.data() + static_cast<size_t>(r) * rb_q8s,
+                         h_wf.data() + static_cast<size_t>(r) * K_q8s, K_q8s);
+    }
+    uint8_t* d_q8s = dev_copy(h_q8s.data(), h_q8s.size());
+    float* d_dec = nullptr;
+    VX_CK(cudaMalloc(&d_dec, h_wf.size() * sizeof(float)));
+    dense::launch_dec_wide_test(T_Q8S, M_q8s, d_q8s, rb_q8s, K_q8s, d_dec);
+    VX_CK(cudaGetLastError());
+    std::vector<float> h_dec(h_wf.size());
+    VX_CK(cudaMemcpy(h_dec.data(), d_dec, h_dec.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    size_t dec_diffs = 0;
+    for (size_t i = 0; i < h_dec.size(); ++i) dec_diffs += std::memcmp(&h_dec[i], &h_wf[i], 4) != 0;
+    deq_rows_kernel<<<M_q8s, 128>>>(T_Q8S, d_q8s, rb_q8s, K_q8s, d_dec);
+    VX_CK(cudaGetLastError());
+    VX_CK(cudaMemcpy(h_dec.data(), d_dec, h_dec.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    size_t deq_rt_diffs = 0;
+    for (size_t i = 0; i < h_dec.size(); ++i) deq_rt_diffs += std::memcmp(&h_dec[i], &h_wf[i], 4) != 0;
+    ck.line(dec_diffs == 0 && deq_rt_diffs == 0,
+            std::format("q8s dec_wide & deq32_rt<T_Q8S> ({}x{}): {} / {} bit diffs vs dequant_row(Q8_0)",
+                        M_q8s, K_q8s, dec_diffs, deq_rt_diffs));
+
+    std::vector<float> h_x(static_cast<size_t>(R_q8s) * K_q8s);
+    for (auto& v : h_x) v = nd(rng);
+    std::vector<double> h_ref(static_cast<size_t>(R_q8s) * M_q8s, 0.0), h_den(h_ref.size(), 0.0);
+    for (int t = 0; t < R_q8s; ++t) {
+      for (int o = 0; o < M_q8s; ++o) {
+        double s = 0.0, a = 0.0;
+        for (int k = 0; k < K_q8s; ++k) {
+          const double p = static_cast<double>(h_wf[static_cast<size_t>(o) * K_q8s + k]) *
+                           static_cast<double>(h_x[static_cast<size_t>(t) * K_q8s + k]);
+          s += p;
+          a += std::fabs(p);
+        }
+        h_ref[static_cast<size_t>(t) * M_q8s + o] = s;
+        h_den[static_cast<size_t>(t) * M_q8s + o] = a;
+      }
+    }
+    float *d_x = nullptr, *d_y = nullptr;
+    VX_CK(cudaMalloc(&d_x, h_x.size() * sizeof(float)));
+    VX_CK(cudaMalloc(&d_y, h_ref.size() * sizeof(float)));
+    VX_CK(cudaMemcpy(d_x, h_x.data(), h_x.size() * sizeof(float), cudaMemcpyHostToDevice));
+    for (int rtest : {1, 2, 4, 8}) {
+      GemvArgs a{};
+      a.nseg = 1;
+      a.seg[0] = {d_q8s, rb_q8s, M_q8s, d_y, M_q8s, EPI_NONE};
+      a.total_rows = M_q8s;
+      a.ncols = K_q8s;
+      a.x = d_x;
+      a.ldx = K_q8s;
+      a.rows = rtest;
+      dense::launch_gemv2(T_Q8S, a, rtest, nullptr);
+      VX_CK(cudaGetLastError());
+      std::vector<float> h_got(static_cast<size_t>(rtest) * M_q8s);
+      VX_CK(cudaMemcpy(h_got.data(), d_y, h_got.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      double err_g = 0.0;
+      bool fin = true;
+      for (size_t i = 0; i < h_got.size(); ++i) {
+        fin &= std::isfinite(h_got[i]);
+        err_g = std::max(err_g, std::fabs(h_got[i] - h_ref[i]) / std::max(h_den[i], 1e-30));
+      }
+      ck.line(fin && err_g <= 1e-5, std::format("q8s gemv2 R={} ({}x{}): max |err|/sum|wx| = {:.2e}", rtest, M_q8s, K_q8s, err_g));
+    }
+    for (int rtest : {4, 8, 16}) {
+      GemvArgs a{};
+      a.nseg = 1;
+      a.seg[0] = {d_q8s, rb_q8s, M_q8s, d_y, M_q8s, EPI_NONE};
+      a.total_rows = M_q8s;
+      a.ncols = K_q8s;
+      a.x = d_x;
+      a.ldx = K_q8s;
+      a.rows = rtest;
+      const bool ran = engine_kcheck_launch_l1x_q8s(a, rtest, nullptr);
+      if (!ran) { ck.line(false, std::format("q8s l1x_tc2 R={}: not launched", rtest)); continue; }
+      VX_CK(cudaGetLastError());
+      std::vector<float> h_got(static_cast<size_t>(rtest) * M_q8s);
+      VX_CK(cudaMemcpy(h_got.data(), d_y, h_got.size() * sizeof(float), cudaMemcpyDeviceToHost));
+      double err_g = 0.0;
+      bool fin = true;
+      for (size_t i = 0; i < h_got.size(); ++i) {
+        fin &= std::isfinite(h_got[i]);
+        err_g = std::max(err_g, std::fabs(h_got[i] - h_ref[i]) / std::max(h_den[i], 1e-30));
+      }
+      ck.line(fin && err_g <= 1e-5, std::format("q8s l1x_tc2 R={} ({}x{}): max |err|/sum|wx| = {:.2e}", rtest, M_q8s, K_q8s, err_g));
+    }
+    // fused GDN input launch: qkv + z (2048 / 4096 rows) + alpha / beta (48 rows each) equal gemv2<T_Q8S> bit for bit
+    {
+      const int nab = 48;
+      float *d_g[2] = {nullptr, nullptr};
+      std::vector<uint8_t> h_big;  // 8 copies of the matrix: the real qkv / z row counts take KS = 1
+      for (int c = 0; c < 8; ++c) h_big.insert(h_big.end(), h_q8s.begin(), h_q8s.end());
+      uint8_t* d_big = dev_copy(h_big.data(), h_big.size());
+      for (int mg : {4 * M_q8s, 8 * M_q8s}) {
+        const size_t ny = static_cast<size_t>(8) * (2 * mg + 2 * nab);
+        for (auto& p : d_g) VX_CK(cudaMalloc(&p, ny * sizeof(float)));
+        for (int rtest : {1, 2, 4, 7}) {
+          auto mk = [&](float* y, int rows, int row0) {
+            GemvArgs a{};
+            a.nseg = 1;
+            a.seg[0] = {d_big + static_cast<int64_t>(row0) * rb_q8s, rb_q8s, rows, y, rows, EPI_NONE};
+            a.total_rows = rows, a.ncols = K_q8s, a.x = d_x, a.ldx = K_q8s, a.rows = rtest;
+            return a;
+          };
+          std::vector<float> got[2];
+          bool ran = true;
+          for (int f = 0; f < 2; ++f) {
+            VX_CK(cudaMemset(d_g[f], 0, ny * sizeof(float)));
+            float* yz = d_g[f] + 8 * mg;
+            float* ya = yz + 8 * mg;
+            const GemvArgs qa = mk(d_g[f], mg, 0), za = mk(yz, mg, 0);
+            GemvArgs aa = mk(ya, nab, 0);
+            aa.nseg = 2, aa.total_rows = 2 * nab;
+            aa.seg[1] = {d_big + static_cast<int64_t>(nab) * rb_q8s, rb_q8s, nab, ya + 8 * nab, nab, EPI_NONE};
+            if (f == 0) {
+              for (const GemvArgs& a : {qa, za, aa}) dense::launch_gemv2(T_Q8S, a, rtest, nullptr);
+            } else {
+              ran = dense::try_launch_gdn_inputs(T_Q8S, T_Q8S, T_Q8S, qa, za, aa, rtest, nullptr, 1);
+            }
+            VX_CK(cudaGetLastError());
+            got[f].resize(ny);
+            VX_CK(cudaMemcpy(got[f].data(), d_g[f], ny * sizeof(float), cudaMemcpyDeviceToHost));
+          }
+          size_t bits = 0, nz = 0;
+          for (size_t i = 0; i < ny; ++i) bits += std::memcmp(&got[0][i], &got[1][i], 4) != 0, nz += got[0][i] != 0.f;
+          ck.line(ran && bits == 0 && nz > 0, std::format("q8s fused GDN input {} rows R={}: launched {}, {} of {} values differ from gemv2", mg, rtest, ran, bits, nz));
+        }
+        for (auto* p : d_g) cudaFree(p);
+      }
+      cudaFree(d_big);
+    }
+    cudaFree(d_q8s), cudaFree(d_dec), cudaFree(d_x), cudaFree(d_y);
+  }
+
+#endif
   check_tc2_16816(ck, device, timing);
   VX_CK(cudaDeviceSynchronize());
   std::printf("kernel check: %d failure(s)\n", ck.fails);

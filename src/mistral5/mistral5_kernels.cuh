@@ -24,10 +24,14 @@ struct CublasCtx {
   size_t w_cap = 0;  // in 16-bit elements
   __half* x_f16 = nullptr;
   size_t x_cap = 0;  // in 16-bit elements (reused as __half or __nv_bfloat16)
+  __half* x_f16_graph = nullptr;
+  size_t x_graph_cap = 0;  // fixed non-resizable FP16 activation staging for CUDA-Graph-safe F16 cuBLAS
 };
 
 void cublas_init(CublasCtx& ctx, int dev, cudaStream_t s);
+void cublas_alloc_graph_x(CublasCtx& ctx, size_t elems);
 void cublas_destroy(CublasCtx& ctx);
+void launch_m5_deq_q8_0_to_f16(const void* W_q8, __half* dst_f16, int M, int K, cudaStream_t s);
 
 // ---- Dense Linear Projections (Q8_0, BF16, F16, F32 + all universal GGML quants) ----
 // Single source of truth for all GGML weight types natively supported by Mistral 5 CUDA linear & MoE kernels.
@@ -135,6 +139,7 @@ void launch_m5_gdp_commit_replay(float* S_live_pool, const float* ver_replay_poo
                                  int n_gdp_layers, int H_l, cudaStream_t s);
 
 // Native Ampere sm_80+ mma.m16n8k16.f32.f16 chunked parallel WY prefill for GDP (M=16, C=48, exact FP32 S).
+bool m5_gdp_wy_tc_supported();
 size_t m5_gdp_wy_workspace_floats(int T, int H_l);
 void launch_m5_gdp_prefill_wy(const float* qkv_conv, const float* z_in,
                               const float* a_in, const float* b_in,
@@ -157,7 +162,14 @@ void launch_m5_dsa_topk(const float* q_idx, const float* w_idx, const void* idx_
                         int R, int max_ctx, int n_kv_layers, int kv_l,
                         int idx_H, int idx_D, int topk, bool idx_is_f32,
                         float* scores_scratch, int32_t* idx_out, cudaStream_t s,
-                        bool det_mode = false, bool single_slot_prefill = false, int max_kv_len = 0);
+                        bool det_mode = false, bool single_slot_prefill = false, int max_kv_len = 0,
+                        int score_stride = 0, size_t scores_floats = 0);  // 0: allocation unknown, single-block selection
+bool m5_dsa_select_split_enabled();  // VX_M5_DSA_SELECT_SPLIT, default on
+
+// Compact row stride (elements) of `scores_scratch` for this launch: max_kv_len rounded up to 64, or 0 when the launch
+// keeps the max_ctx stride (general kernel, graph path with max_kv_len == 0, or VX_M5_DSA_SPLIT=0).
+int m5_dsa_prefill_score_stride(int R, int max_ctx, int idx_H, int idx_D, bool idx_is_f32,
+                                bool det_mode, bool single_slot_prefill, int max_kv_len);
 
 void launch_m5_mqa_decode(const float* q_in, const void* kv_k_pool, const void* kv_v_pool,
                           const int32_t* slot_ids, const int32_t* pos_ids,
@@ -235,6 +247,8 @@ void launch_m5_moe_fitq_down(int ftype, int ng_max, int K, int M, bool exact_mod
                              const int* d_counts = nullptr, bool decode_fast = false);
 
 // Standard GGUF (Q8_0, BF16, F16, F32) grouped routed-expert kernels (no FWHT rotation).
+// ptrs_aligned4: the caller has checked that every expert address is 4-byte aligned, which the tensor-core kernel needs.
+bool m5_moe_tc_enabled();  // VX_M5_MOE_TC, default on
 void launch_m5_moe_q8_quant_act(const float* x, void* dst_q8, int n_rows_max, int K,
                                 bool apply_relu2, float clamp_c, cudaStream_t s,
                                 const int* d_counts = nullptr);
@@ -242,13 +256,15 @@ void launch_m5_moe_std_up(uint32_t w_type, int ng_max, int K, int M, bool exact_
                           const uint64_t* ptr_up, const int* starts, const int* cell_row,
                           const float* x_f32, const void* x_q8, float* h_out, cudaStream_t s,
                           const int* d_counts = nullptr,
-                          const int* exp_ff_opt = nullptr, int h_stride = 0, int R_hint = 1, int n_cells_hint = 0);
+                          const int* exp_ff_opt = nullptr, int h_stride = 0, int R_hint = 1, int n_cells_hint = 0,
+                          bool ptrs_aligned4 = false);
 void launch_m5_moe_std_down(uint32_t w_type, int ng_max, int K, int M, bool exact_mode, bool atomic_out,
                             const uint64_t* ptr_down, const int* starts,
                             const int* cell_row, const float* cell_w,
                             const float* h_f32, const void* h_q8, float* z_out, cudaStream_t s,
                             const int* d_counts = nullptr,
-                            const int* exp_ff_opt = nullptr, int h_stride = 0, int R_hint = 1, int n_cells_hint = 0);
+                            const int* exp_ff_opt = nullptr, int h_stride = 0, int R_hint = 1, int n_cells_hint = 0,
+                            bool ptrs_aligned4 = false);
 
 void launch_m5_moe_reduce_cells(const float* cell_out, const int* cell_row, int n_cells,
                                 int R, int D_lat, float* z_out, cudaStream_t s,
@@ -264,7 +280,15 @@ struct Ll8Peers8 {
   uint2* ptr[8] = {};
 };
 
+constexpr size_t kM5Ll8WrapBarBytes = 256ULL;  // trailing [arrive[8], cleared[8], wrap_gen] barrier block
+
 void launch_m5_bump_epoch(uint32_t* d_epoch, cudaStream_t s);
+
+// Increments *d_ll8_epoch by 1 (CUDA-Graph-safe) and on every 255-epoch LL16 ep8 wrap boundary
+// (255->256, 510->511, ..., 0x00FFFFFF->1) runs a 2-phase all-rank barrier + full LL16 upper-ring
+// zeroing pass before publishing the wrapped epoch.
+void launch_m5_bump_ll8_epoch(Ll8Peers8 peers, int rank, int world, bool is_host_ring,
+                              uint32_t* d_epoch, size_t ll8_stride, cudaStream_t s);
 
 void launch_m5_ll8_allreduce(Ll8Peers8 peers, int rank, int world, bool is_host_ring,
                              const uint32_t* d_epoch, int sync_id, size_t ll8_stride,
@@ -367,6 +391,14 @@ void launch_m5_logits_topk(const float* logits, int R, int V_local, int v0, int 
                            cudaStream_t s, const int32_t* id_map = nullptr);
 
 void launch_m5_stream_trace(const float* streams, int D, float* out7, cudaStream_t s);
+
+// Portable on-GPU MXFP4 Row-Major <-> Neuron-Major Transpose + optional per-column L2 sum-of-squares (0 B spill).
+void launch_m5_mxfp4_transpose_nm(const uint8_t* d_src, int rows, int cols, uint8_t* d_dst,
+                                  float* d_out_col_ss, cudaStream_t s);
+
+// Batched portable on-GPU MXFP4 Row-Major <-> Neuron-Major Transpose (fuses up to 16 experts per full-GPU wave).
+void launch_m5_mxfp4_transpose_nm_batch(const uint8_t* const* d_srcs, uint8_t* const* d_dsts,
+                                        const int* rows_arr, int cols, int count, cudaStream_t s);
 
 // Synthetic GPU kernel self-check for Ampere Mistral 5 kernels (FITQ-128 T2..T5 exact/dp4a/IMMA,
 // Q8_0/BF16 routed experts, Ampere mma.m16n8k16 WY GDP prefill vs FP32 chain, Q8_0 LM head argmax, DSA top-k).

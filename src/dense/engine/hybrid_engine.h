@@ -52,6 +52,7 @@ struct EngineConfig {
   bool force_wmma_fp16 = false; // true = force Volta sm_70 FP16 WMMA Tensor Core path even on sm_80+ (for kcheck parity)
   int kv_int8_override = -1;    // -1 = follow SplitPlan.opts.kv_fp8_or_q8, 0 = force FP16 KV, 1 = force INT8 KV
   bool kv_fp4 = false;          // true = NVFP4-E2M1 + FWHT-32 4-bit KV cache (-44.6% VRAM vs INT8, -72% vs FP16!)
+  int kv_xq_bits = 0;           // 0 = off, 2|3|4 = XQ-KV v2 mean-centered spherical Lloyd-Max + QJL (`86/118/150 B` / 128-dim head)
   bool fast_bench_init = false; // true = skip transpose re-encoding when benchmarking synthetic full-31B footprint
   uint64_t reserved_vram_after_engine = 0;  // Optional VRAM reserved for post-init modules (e.g. VisionEncoder mmproj) so prefill max_batch doesn't starve them
   int prefill_superchunk_micro = 0;         // 0 = auto (`max_batch`), >0 = override micro-tile for Layer-First Super-Chunk tests
@@ -142,19 +143,23 @@ struct SharedHeadView {
   bool fitq_sp = false;
   bool adapair_s8 = false;
   float scale2 = 1.0f;
+  const float* d_row_scales = nullptr;  // Optional per-row FP32 scales for TXQ v1 shared LM head
 
-  // Native FITQ 1.0 (`.fitq`) LM head view (valid when `is_fitq1 == true`):
+  // Native FITQ 1.0 (`.fitq`) & FITQ 2.0 (Container v2) LM head view:
   bool is_fitq1 = false;
+  bool is_fitq2 = false;
   bool fitq1_is_plain8 = false;
   bool fitq1_force_a16 = false;
   uint8_t fitq1_code = 0;
   const uint16_t* d_fitq1_s_row = nullptr;
+  const float* d_fitq2_s_row = nullptr;
   const uint32_t* d_fitq1_sign_in = nullptr;
   const uint32_t* d_fitq1_out_signs = nullptr;
   float fitq1_unit = 0.0f;
   int32_t fitq1_c256 = 0;
   int fitq1_rot_in = 1;
   int fitq1_rot_out = 1;
+  int fitq2_a8_block_size = 128;
 };
 
 struct MultimodalEmbedSpan {
@@ -183,6 +188,7 @@ struct DecodeGraphKey {
   uint8_t long_rope_active = 0;
   uint8_t keep_device_logits = 0;
   uint8_t kv_fp4 = 0;
+  uint8_t kv_xq_bits = 0;
   uint8_t is_batch = 0;
   uint8_t use_paged_kv = 0;
   uint64_t batch_split_sig = 0;
@@ -218,7 +224,8 @@ inline DecodeGraphKey make_decode_graph_key(int M,
                                             bool use_paged_kv = false,
                                             int batch_n_seqs = 1,
                                             int batch_max_seq_toks = 0,
-                                            uint64_t batch_split_sig = 0) noexcept {
+                                            uint64_t batch_split_sig = 0,
+                                            uint8_t kv_xq_bits = 0) noexcept {
   DecodeGraphKey key{};
   key.M = M;
   key.batch_n_seqs = batch_n_seqs;
@@ -237,6 +244,7 @@ inline DecodeGraphKey make_decode_graph_key(int M,
   key.long_rope_active = long_rope_active ? 1 : 0;
   key.keep_device_logits = keep_device_logits ? 1 : 0;
   key.kv_fp4 = kv_fp4 ? 1 : 0;
+  key.kv_xq_bits = kv_xq_bits;
   key.is_batch = is_batch ? 1 : 0;
   key.use_paged_kv = use_paged_kv ? 1 : 0;
   key.batch_split_sig = batch_split_sig;
@@ -350,6 +358,7 @@ class HybridDenseEngine {
   int device() const;
   bool uses_int8_kv() const;
   bool uses_fp4_kv() const;
+  int kv_xq_bits() const;
   bool uses_paged_kv() const;
   PagedKvStats paged_kv_stats() const;
   const model::DenseModelSpec& spec() const;

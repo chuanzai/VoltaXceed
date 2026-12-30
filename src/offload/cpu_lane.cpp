@@ -265,6 +265,7 @@ CpuLane::CpuLane(const CpuLaneConfig& cfg, View host, std::vector<LayerFmt> laye
     }
   }
   const int n = static_cast<int>(cfg_.p_cpus.size() + cfg_.e_cpus.size());
+  l3_groups_ = detect_l3_group_count(cfg_.p_cpus);
   for (int i = 0; i < n; ++i) {
     auto w = std::make_unique<Worker>();
     w->id = i;
@@ -597,7 +598,9 @@ int CpuLane::compute_chunk(int layer, int expert, int chunk, const float* x, int
   const bool fitq_i8_allowed =
       cfg_.act_q8_fitq && fitq_cpu_i8_env_on() && cfg_.accum == cpu::Accum::F32 && cpu::is_x86_simd(isa_);
   const bool use_fitq_i8_gu =
-      fitq_i8_allowed && !gw.r4 && quant::fitq::is_fitq(static_cast<int>(base_gu)) && (H_ % 128) == 0;
+      fitq_i8_allowed && !gw.r4 &&
+      (quant::fitq::is_fitq(static_cast<int>(base_gu)) || ggml_is_vxq2(base_gu) || ggml_is_atxq(base_gu)) &&
+      (H_ % 128) == 0;
   if (use_fitq_i8_gu) {
     path |= kPathQ8;
     cpu::chunk_gate_up_q8(isa_, gw, nn, H_, x, ldx, T, hbuf, nn);
@@ -632,7 +635,9 @@ int CpuLane::compute_chunk(int layer, int expert, int chunk, const float* x, int
   }
 #endif
   const bool use_fitq_i8_dn =
-      fitq_i8_allowed && quant::fitq::is_fitq(static_cast<int>(f.t_down)) && (nn % 128) == 0;
+      fitq_i8_allowed &&
+      (quant::fitq::is_fitq(static_cast<int>(f.t_down)) || ggml_is_vxq2(f.t_down) || ggml_is_atxq(f.t_down)) &&
+      (nn % 128) == 0;
   if (use_fitq_i8_dn) {
     path |= kPathQ8;
     cpu::chunk_down_q8(isa_, f.t_down, down, drb, H_, nn, hbuf, nn, T, out, ldo);
@@ -661,7 +666,9 @@ void CpuLane::process(Worker* w, int a, uint32_t pub, uint32_t unit, bool retire
     if (drain_) drain_->report_fault(a, pub, generation, kDrainBadShape);
     return;
   }
-  const int k = static_cast<int>(unit / nch), c = static_cast<int>(unit % nch);
+  const int k = static_cast<int>(unit / nch);
+  const uint32_t raw_c = unit % nch;
+  const int c = static_cast<int>(interleave_l3_slice_index(raw_c, nch, l3_groups_));
   if (k < 0 || k >= static_cast<int>(h->n_items) || k >= kMaxItems) {
     bump(w->st.late_writes, uint64_t{1});
     if (drain_) drain_->report_fault(a, pub, generation, kDrainBadShape);
@@ -1040,7 +1047,11 @@ bool CpuLane::try_dq(Worker* w) {
     if (cl.compare_exchange_weak(c, c + 1, std::memory_order_acq_rel, std::memory_order_acquire)) break;
   }
   dq_active_.fetch_add(1, std::memory_order_relaxed);
-  const int ch = static_cast<int>(static_cast<uint32_t>(c)), nch = q->nch;
+  const int nch = q->nch;
+  const uint32_t raw_ch = static_cast<uint32_t>(c);
+  const int ch = (nch > 0 && raw_ch < static_cast<uint32_t>(nch))
+                     ? static_cast<int>(interleave_l3_slice_index(raw_ch, static_cast<uint32_t>(nch), l3_groups_))
+                     : static_cast<int>(raw_ch);
   maybe_delay(w);  // test knob (s3:delay_us): a chunk that starts late, so the carry cancels more slots
   bool skipped = ld_acq(&q->cancel) == bt || has_fault();
   double* part = dq_.part + static_cast<size_t>(best) * dq_.NC * H_;

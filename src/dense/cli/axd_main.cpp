@@ -63,7 +63,9 @@
 #include "engine/hybrid_engine.h"
 #include "quant/fitq_encoder_128.h"
 #include "quant/vtq_encoder_sm70.h"
+#include "quant/xq_encoder.h"
 #include "spec/batch_scheduler.h"
+#include "spec/dflash_policy.h"
 #include "spec/json_grammar.h"
 #include "spec/speculative.h"
 #include "vision/vision_encoder.h"
@@ -84,6 +86,39 @@ uint32_t parse_type_name(std::string_view s) {
   if (s == "VTQ_T3P5") return static_cast<uint32_t>(vx::GgmlType::VTQ_T3P5);
   if (s == "VTQ_T4") return static_cast<uint32_t>(vx::GgmlType::VTQ_T4);
   if (s == "VTQ_T5") return static_cast<uint32_t>(vx::GgmlType::VTQ_T5);
+  if (s == "VXQ_T0P5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T0P5);
+  if (s == "VXQ_T1") return static_cast<uint32_t>(vx::GgmlType::VXQ_T1);
+  if (s == "VXQ_T1P5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T1P5);
+  if (s == "VXQ_T2") return static_cast<uint32_t>(vx::GgmlType::VXQ_T2);
+  if (s == "VXQ_T2P5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T2P5);
+  if (s == "VXQ_T3") return static_cast<uint32_t>(vx::GgmlType::VXQ_T3);
+  if (s == "VXQ_T3P5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T3P5);
+  if (s == "VXQ_T4") return static_cast<uint32_t>(vx::GgmlType::VXQ_T4);
+  if (s == "VXQ_T4P5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T4P5);
+  if (s == "VXQ_T5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T5);
+  if (s == "VXQ_T5P5") return static_cast<uint32_t>(vx::GgmlType::VXQ_T5P5);
+  if (s == "VXQ_T6") return static_cast<uint32_t>(vx::GgmlType::VXQ_T6);
+  if (s == "VXQ_T4F" || s == "VXQ_T4_FAST") return static_cast<uint32_t>(vx::GgmlType::VXQ_T4F);
+  if (s == "ATXQ_T0P5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T0P5);
+  if (s == "ATXQ_T1") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T1);
+  if (s == "ATXQ_T1P5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T1P5);
+  if (s == "ATXQ_T2") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T2);
+  if (s == "ATXQ_T2P5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T2P5);
+  if (s == "ATXQ_T3") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T3);
+  if (s == "ATXQ_T3P5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T3P5);
+  if (s == "ATXQ_T4") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T4);
+  if (s == "ATXQ_T4P5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T4P5);
+  if (s == "ATXQ_T5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T5);
+  if (s == "ATXQ_T5P5") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T5P5);
+  if (s == "ATXQ_T6") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T6);
+  if (s == "ATXQ_T4F" || s == "ATXQ_T4_FAST") return static_cast<uint32_t>(vx::GgmlType::ATXQ_T4F);
+  if (s == "TXQ_T1P5") return static_cast<uint32_t>(vx::GgmlType::TXQ_T1P5);
+  if (s == "TXQ_T2") return static_cast<uint32_t>(vx::GgmlType::TXQ_T2);
+  if (s == "TXQ_T2P5") return static_cast<uint32_t>(vx::GgmlType::TXQ_T2P5);
+  if (s == "TXQ_T3") return static_cast<uint32_t>(vx::GgmlType::TXQ_T3);
+  if (s == "TXQ_T3P5") return static_cast<uint32_t>(vx::GgmlType::TXQ_T3P5);
+  if (s == "TXQ_T4") return static_cast<uint32_t>(vx::GgmlType::TXQ_T4);
+  if (s == "KEEP" || s == "keep") return 0xFFFFFFFFu;
   if (s == "Q8_0") return static_cast<uint32_t>(vx::GgmlType::Q8_0);
   if (s == "NVFP4" || s == "GGML_NVFP4") return static_cast<uint32_t>(vx::GgmlType::GGML_NVFP4);
   if (s == "MXFP4") return static_cast<uint32_t>(vx::GgmlType::MXFP4);
@@ -270,7 +305,7 @@ axd::cli::DiscoveredBundle resolve_cli_model_input(std::string& model_arg,
     }
   }
   if (b.model_path.empty()) {
-    vx::fail("No runnable .gguf or .fitq model found at '{}'", model_arg);
+    vx::fail("No runnable .gguf, .fitq, or FITQ 2.0 model found at '{}'", model_arg);
   }
 
   model_arg = vx::platform::path_to_utf8(b.model_path);
@@ -298,10 +333,33 @@ axd::cli::DiscoveredBundle resolve_cli_model_input(std::string& model_arg,
               b.model_id.c_str(),
               vx::platform::path_to_utf8(b.model_path.filename()).c_str(),
               sz_str.c_str(),
-              b.is_fitq ? ", FITQ" : (b.shard_count > 1 ? (", " + std::to_string(b.shard_count) + " shards").c_str() : ""),
+              b.is_fitq2 ? ", FITQ 2.0"
+                         : (b.is_fitq ? ", FITQ"
+                                      : (b.shard_count > 1 ? (", " + std::to_string(b.shard_count) + " shards").c_str() : "")),
               d_note.c_str(), v_note.c_str());
   return b;
 }
+// Rows per decoding step for an automatic --spec-m with a DFlash drafter; 0 = no rule for this GPU and model.
+int auto_verify_rows(const axd::model::DenseModelSpec& m, const axd::plan::HardwareEnvelope& hw,
+                     const axd::plan::SplitPlan& plan, size_t n_devices) {
+  if (plan.opts.kv_xq_bits > 0 || plan.opts.kv_fp4 || plan.opts.kv_q4_fwht ||
+      hw.cc_major != 7 || hw.cc_minor != 0 || n_devices > 1 ||
+      plan.host_pinned_dma_bytes + plan.host_avx2_ram_bytes != 0 || m.layers.empty()) {
+    return 0;
+  }
+  for (const auto& layer : m.layers) {
+    const uint32_t types[] = {
+        layer.eff_wq_type(), layer.eff_wk_type(), layer.eff_wv_type(), layer.eff_wgate_type(),
+        layer.eff_wo_type(), layer.eff_ffn_gate_type(), layer.eff_ffn_up_type(), layer.eff_ffn_down_type()};
+    for (const uint32_t type : types) {
+      if (type != static_cast<uint32_t>(vx::GgmlType::Q4_K)) return 0;
+    }
+  }
+  // With INT8 KV the direct verification path costs more than target-only decode.
+  return axd::spec::dflash2::volta_q4k_tc(plan.opts.kv_fp8_or_q8)
+             ? axd::spec::dflash2::kVoltaQ4kAutoRows : 1;
+}
+
 #endif  // AXD_HAVE_CUDA
 
 void populate_dense_device_hints(axd::plan::PlanOptions& popts, const vx::probe::Result& pr) {
@@ -401,7 +459,7 @@ std::string resolve_draft_svd_head_path(const std::string& cli_arg,
 }
 #endif  // AXD_HAVE_CUDA
 
-void apply_kv_mode_str(std::string_view mode_str, bool& kv_q8, bool& kv_fp4) {
+void apply_kv_mode_str(std::string_view mode_str, bool& kv_q8, bool& kv_fp4, int* kv_xq_bits = nullptr) {
   std::string low(mode_str);
   for (char& c : low) {
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -411,12 +469,14 @@ void apply_kv_mode_str(std::string_view mode_str, bool& kv_q8, bool& kv_fp4) {
       low == "kv_k16v8" || low == "kv-k16v8") {
     kv_fp4 = false;
     kv_q8 = true;
+    if (kv_xq_bits) *kv_xq_bits = 0;
     return;
   }
   if (low == "fp16" || low == "f16" || low == "kv_fp16" || low == "kv-fp16" ||
       low == "kv_f16" || low == "kv-f16") {
     kv_fp4 = false;
     kv_q8 = false;
+    if (kv_xq_bits) *kv_xq_bits = 0;
     return;
   }
   if (low == "q4" || low == "fp4" || low == "int4" || low == "i4" || low == "k8v4" ||
@@ -425,11 +485,39 @@ void apply_kv_mode_str(std::string_view mode_str, bool& kv_q8, bool& kv_fp4) {
       low == "kv_int4" || low == "kv-int4" || low == "kv_k8v4" || low == "kv-k8v4") {
     kv_fp4 = true;
     kv_q8 = true;
+    if (kv_xq_bits) *kv_xq_bits = 0;
     return;
   }
-  vx::fail("invalid or unsupported --kv-mode '{}' (expected auto, fp16/f16, int8/i8/q8/fp8, or fp4/q4/int4/nvfp4)",
+  if (low == "xq2" || low == "xq-kv2" || low == "xq_kv2" || low == "kv-xq2" || low == "kv_xq2") {
+    kv_fp4 = false;
+    kv_q8 = false;
+    if (kv_xq_bits) *kv_xq_bits = 2;
+    return;
+  }
+  if (low == "xq3" || low == "xq-kv3" || low == "xq_kv3" || low == "kv-xq3" || low == "kv_xq3") {
+    kv_fp4 = false;
+    kv_q8 = false;
+    if (kv_xq_bits) *kv_xq_bits = 3;
+    return;
+  }
+  if (low == "xq4" || low == "xq-kv4" || low == "xq_kv4" || low == "kv-xq4" || low == "kv_xq4") {
+    kv_fp4 = false;
+    kv_q8 = false;
+    if (kv_xq_bits) *kv_xq_bits = 4;
+    return;
+  }
+  vx::fail("invalid or unsupported --kv-mode '{}' (expected auto, fp16/f16, int8/i8/q8/fp8, fp4/q4/nvfp4, or xq2/xq3/xq4)",
            mode_str);
 }
+
+#if defined(AXD_HAVE_CUDA)
+inline const char* dense_kv_mode_label(bool kv_q8, bool kv_fp4, int kv_xq_bits) noexcept {
+  if (kv_xq_bits == 2) return "xq2";
+  if (kv_xq_bits == 3) return "xq3";
+  if (kv_xq_bits == 4) return "xq4";
+  return kv_fp4 ? "fp4" : (kv_q8 ? "int8" : "fp16");
+}
+#endif
 
 void warn_if_ctx_exceeds_train(const char* cmd_label, bool auto_ctx, int max_ctx,
                                const axd::model::DenseModelSpec& spec) {
@@ -547,6 +635,9 @@ std::string normalize_dense_kv_mode_value(std::string_view val) {
       lo == "kv_int4" || lo == "kv-int4" || lo == "kv_k8v4" || lo == "kv-k8v4") {
     return "q4";
   }
+  if (lo == "xq2" || lo == "xq-kv2" || lo == "xq_kv2" || lo == "kv-xq2" || lo == "kv_xq2") return "xq2";
+  if (lo == "xq3" || lo == "xq-kv3" || lo == "xq_kv3" || lo == "kv-xq3" || lo == "kv_xq3") return "xq3";
+  if (lo == "xq4" || lo == "xq-kv4" || lo == "xq_kv4" || lo == "kv-xq4" || lo == "kv_xq4") return "xq4";
   if (const auto parsed = vx::parse_kv_mode(val); parsed.has_value()) {
     switch (*parsed) {
       case vx::KvMode::F16: return "f16";
@@ -586,6 +677,9 @@ bool is_kv_bool_flag(std::string_view key, std::string& out_norm) {
   if (key == "kv-q8") { out_norm = "i8"; return true; }
   if (key == "kv-nvfp4-raw") { out_norm = "nvfp4-raw"; return true; }
   if (key == "kv-fp4" || key == "kv-q4" || key == "kv-nvfp4") { out_norm = "q4"; return true; }
+  if (key == "kv-xq2") { out_norm = "xq2"; return true; }
+  if (key == "kv-xq3") { out_norm = "xq3"; return true; }
+  if (key == "kv-xq4") { out_norm = "xq4"; return true; }
   return false;
 }
 
@@ -668,6 +762,7 @@ void normalize_dense_argv(int argc, char** argv, std::vector<std::string>& stora
       "no-drafter", "no-vision", "no-relax", "paged-kv", "pp", "allow-unauthenticated",
       "allow-local-images", "allow-remote-images", "exact-fp32", "unlock-concurrency",
       "max-slots-unlock", "kv-q8", "kv-f16", "kv-fp4", "kv-q4", "kv-nvfp4", "kv-nvfp4-raw",
+      "kv-xq2", "kv-xq3", "kv-xq4",
       "no-verify", "force", "quiet", "json", "list", "chat", "no-chat", "no-dma", "no-cpu",
       "verify-parity"};
   const std::string_view cmd = (argc >= 2 && argv[1]) ? std::string_view(argv[1]) : std::string_view();
@@ -784,8 +879,10 @@ struct DenseServeParsedArgs {
   double geglu_skip = 0.0;
   double dma_ratio = -1.0;
   uint64_t vram_margin_bytes = 640ull * 1024 * 1024;
+  bool vram_margin_explicit = false;
   bool kv_q8 = true;
   bool kv_fp4 = false;
+  int kv_xq_bits = 0;
   std::vector<std::string> lora_specs;
   std::string draft_svd_head_arg;
   std::string engram_adapter_path;
@@ -1151,6 +1248,7 @@ DenseServeParsedArgs parse_dense_serve_cli_args(int argc,
     else if (a == "--dma-ratio") out.dma_ratio = axd::cli::parse_strict_double_flag(next(), "--dma-ratio");
     else if (a == "--wddm-margin-mib" || a == "--vram-margin-mb") {
       out.vram_margin_bytes = static_cast<uint64_t>(std::stoull(std::string(next()))) * 1024ull * 1024ull;
+      out.vram_margin_explicit = true;
     }
     else if (parse_dense_bool_arg(a, "--kv-q8", bval)) {
       if (bval) { explicit_kv_norm = "i8"; explicit_kv_raw = "kv-q8"; kv_from_cli = true; }
@@ -1166,11 +1264,20 @@ DenseServeParsedArgs parse_dense_serve_cli_args(int argc,
         kv_from_cli = true;
       }
     }
+    else if (parse_dense_bool_arg(a, "--kv-xq2", bval)) {
+      if (bval) { explicit_kv_norm = "xq2"; explicit_kv_raw = "kv-xq2"; kv_from_cli = true; }
+    }
+    else if (parse_dense_bool_arg(a, "--kv-xq3", bval)) {
+      if (bval) { explicit_kv_norm = "xq3"; explicit_kv_raw = "kv-xq3"; kv_from_cli = true; }
+    }
+    else if (parse_dense_bool_arg(a, "--kv-xq4", bval)) {
+      if (bval) { explicit_kv_norm = "xq4"; explicit_kv_raw = "kv-xq4"; kv_from_cli = true; }
+    }
     else if (a == "--kv-mode" || a == "--kv") {
       const std::string_view raw_kv = next();
       const std::string norm = normalize_dense_kv_mode_value(raw_kv);
       if (norm.empty()) {
-        vx::fail("invalid or unsupported --kv-mode '{}' (expected auto, fp16/f16, int8/i8/q8/fp8, or fp4/q4/int4/nvfp4)",
+        vx::fail("invalid or unsupported --kv-mode '{}' (expected auto, fp16/f16, int8/i8/q8/fp8, fp4/q4/nvfp4, or xq2/xq3/xq4)",
                  raw_kv);
       }
       explicit_kv_norm = norm;
@@ -1195,7 +1302,7 @@ DenseServeParsedArgs parse_dense_serve_cli_args(int argc,
           "--device", "--devices", "--stages", "--parallel", "--pp", "--tp", "--tp-link",
           "--gpu-share", "--tensor-split", "--lora", "--engram-adapter", "--threads", "--spec-m", "--relax", "--relax-prose",
           "--no-relax", "--exact-fp32", "--mode", "--geglu-skip", "--dma-ratio", "--vram-margin-mb", "--wddm-margin-mib",
-          "--kv-q8", "--kv-f16", "--kv-fp4", "--kv-q4", "--kv-nvfp4", "--kv-nvfp4-raw", "--kv-mode", "--kv", "--help"};
+          "--kv-q8", "--kv-f16", "--kv-fp4", "--kv-q4", "--kv-nvfp4", "--kv-nvfp4-raw", "--kv-xq2", "--kv-xq3", "--kv-xq4", "--kv-mode", "--kv", "--help"};
       fail_unknown_flag(std::string(CX_DENSE_CLI_NAME) + " serve", a, kServeFlags);
     }
   }
@@ -1215,7 +1322,7 @@ DenseServeParsedArgs parse_dense_serve_cli_args(int argc,
       out.default_relax_r = 0.0f;
       out.default_relax_r_prose = 0.0f;
     }
-    if (!final_kv.empty()) apply_kv_mode_str(final_kv, out.kv_q8, out.kv_fp4);
+    if (!final_kv.empty()) apply_kv_mode_str(final_kv, out.kv_q8, out.kv_fp4, &out.kv_xq_bits);
   }
 
   if (out.port_int < 1 || out.port_int > 65535) vx::fail("vx dense serve: --port {} out of range [1, 65535]", out.port_int);
@@ -1256,6 +1363,8 @@ axd::plan::SplitPlan build_companion_drafter_plan(const axd::model::DenseModelSp
                                                   const axd::plan::SplitPlan& target_plan,
                                                   int max_ctx,
                                                   bool kv_q8,
+                                                  bool kv_fp4,
+                                                  int kv_xq_bits,
                                                   uint64_t vram_margin_bytes) {
   // Target's `total_vram_used_bytes` already includes `drafter_vram_bytes` (reserved for the companion!)
   // and `vision_vram_bytes` (inside `workspace_vram_bytes`). Subtract ONLY target's own allocation so we
@@ -1272,6 +1381,8 @@ axd::plan::SplitPlan build_companion_drafter_plan(const axd::model::DenseModelSp
   dpopts.max_context = max_ctx;
   dpopts.spec_window_m = 1;
   dpopts.kv_fp8_or_q8 = kv_q8;
+  dpopts.kv_fp4 = kv_fp4;
+  dpopts.kv_xq_bits = kv_xq_bits;
   dpopts.drafter_vram_bytes = 0;
   dpopts.wddm_margin_bytes = vram_margin_bytes;
   return axd::plan::build_split_plan(draft_spec, dhw, dpopts);
@@ -1307,7 +1418,7 @@ void print_usage() {
       "  %s plan [<model|dir> | --model <file.fitq|file.gguf|dir> | --preset <slug>]\n"
       "          [--card live|rtx3060-12g|rtx3090-24g|rtx4090-24g|rtx5090-32g|a100-80g|v100-16g|cardA,cardB]\n"
       "          [--ctx auto|32768] [--spec-m 16] [--max-slots 1] [--devices 0,1] [--tensor-split auto|70:30]\n"
-      "          [--kv-mode auto|fp16|int8|fp4]\n"
+      "          [--kv-mode auto|fp16|int8|fp4|xq4|xq3|xq2]\n"
       "      Compute exact Full-VRAM, Multi-GPU Pipeline, or 3-Way Hybrid Offload + DFlash-2 split & roofline tok/s.\n"
       "  %s kcheck [--device 0]\n"
       "      Run CUDA kernel, Paged FlashAttn, FP4-KV, LoRA, PLE, and Pipeline verification checks.\n"
@@ -1549,12 +1660,15 @@ int cmd_plan(int argc, char** argv) {
     else if (a == "--spec-m") popts.spec_window_m = axd::cli::parse_strict_int_flag(next(), "--spec-m");
     else if (a == "--drafter-mib") popts.drafter_vram_bytes = static_cast<uint64_t>(std::stoull(std::string(next()))) * 1024ull * 1024ull;
     else if (a == "--geglu-skip") popts.cpu_geglu_skip_ratio = axd::cli::parse_strict_double_flag(next(), "--geglu-skip");
-    else if (a == "--kv-q8") { popts.kv_fp8_or_q8 = true; popts.kv_fp4 = false; }
-    else if (a == "--kv-f16") { popts.kv_fp8_or_q8 = false; popts.kv_fp4 = false; }
+    else if (a == "--kv-q8") { popts.kv_fp8_or_q8 = true; popts.kv_fp4 = false; popts.kv_xq_bits = 0; }
+    else if (a == "--kv-f16") { popts.kv_fp8_or_q8 = false; popts.kv_fp4 = false; popts.kv_xq_bits = 0; }
     else if (a == "--kv-fp4" || a == "--kv-q4" || a == "--kv-nvfp4" || a == "--kv-nvfp4-raw") {
-      popts.kv_fp8_or_q8 = true; popts.kv_fp4 = true;
+      popts.kv_fp8_or_q8 = true; popts.kv_fp4 = true; popts.kv_xq_bits = 0;
     }
-    else if (a == "--kv-mode" || a == "--kv") apply_kv_mode_str(next(), popts.kv_fp8_or_q8, popts.kv_fp4);
+    else if (a == "--kv-xq2") { popts.kv_fp8_or_q8 = false; popts.kv_fp4 = false; popts.kv_xq_bits = 2; }
+    else if (a == "--kv-xq3") { popts.kv_fp8_or_q8 = false; popts.kv_fp4 = false; popts.kv_xq_bits = 3; }
+    else if (a == "--kv-xq4") { popts.kv_fp8_or_q8 = false; popts.kv_fp4 = false; popts.kv_xq_bits = 4; }
+    else if (a == "--kv-mode" || a == "--kv") apply_kv_mode_str(next(), popts.kv_fp8_or_q8, popts.kv_fp4, &popts.kv_xq_bits);
     else if (a == "--max-slots" || a == "--slots") popts.max_slots = std::max(1, axd::cli::parse_strict_int_flag(next(), "--max-slots"));
     else if (a == "--unlock-concurrency" || a == "--max-slots-unlock") unlock_concurrency = true;
     else if (a == "--paged-kv") force_paged_kv = true;
@@ -1572,13 +1686,14 @@ int cmd_plan(int argc, char** argv) {
     else if (a == "--dma-ratio") popts.dma_share_override = axd::cli::parse_strict_double_flag(next(), "--dma-ratio");
     else if (a == "--wddm-margin-mib" || a == "--vram-margin-mb") {
       popts.wddm_margin_bytes = static_cast<uint64_t>(std::stoull(std::string(next()))) * 1024ull * 1024ull;
+      popts.vram_margin_explicit = true;
     }
     else if (!a.empty() && a[0] != '-' && !cli_positional_model_seen) { model_path = std::string(a); cli_positional_model_seen = true; }
     else {
       static const std::vector<std::string> kPlanFlags = {
           "--model", "--preset", "--card", "--attn-type", "--ffn-type", "--local-ffn-type",
           "--global-ffn-type", "--head-type", "--ctx", "--spec-m", "--drafter-mib", "--geglu-skip",
-          "--kv-q8", "--kv-f16", "--kv-fp4", "--kv-q4", "--kv-nvfp4", "--kv-nvfp4-raw", "--kv-mode",
+          "--kv-q8", "--kv-f16", "--kv-fp4", "--kv-q4", "--kv-nvfp4", "--kv-nvfp4-raw", "--kv-xq2", "--kv-xq3", "--kv-xq4", "--kv-mode",
           "--max-slots", "--unlock-concurrency", "--max-slots-unlock", "--paged-kv",
           "--paged-kv-tokens", "--kv-pool-tokens", "--devices", "--parallel", "--pp", "--tp", "--tp-link",
           "--gpu-share", "--tensor-split", "--no-dma", "--no-cpu", "--dma-ratio",
@@ -1603,12 +1718,12 @@ int cmd_plan(int argc, char** argv) {
   if (!model_path.empty()) {
     auto mfs = vx::platform::utf8_path(model_path);
     std::error_code ec;
-    if (std::filesystem::is_directory(mfs, ec)) {
+    if (std::filesystem::is_directory(mfs, ec) && !axd::fitq::is_fitq2_path(mfs)) {
       const auto b = axd::cli::discover_local_bundle(mfs);
-      if (b.model_path.empty()) vx::fail("vx dense plan: no runnable .gguf or .fitq found in '{}'", model_path);
+      if (b.model_path.empty()) vx::fail("vx dense plan: no runnable .gguf, .fitq, or FITQ 2.0 model found in '{}'", model_path);
       mfs = b.model_path;
     }
-    if (vx::fitq::FitqFile::is_fitq_path(mfs)) {
+    if (axd::fitq::is_any_fitq_path(mfs)) {
       mspec = axd::fitq::bind_dense_fitq(mfs).spec;
     } else {
       auto mf = vx::gguf::ModelFiles::open(mfs);
@@ -1745,6 +1860,7 @@ axd::ref::RawDenseWeights build_fast_physical_footprint_weights(const axd::model
     rt.type = tp;
     rt.nrows = nrows;
     rt.ncols = ncols;
+    if (vx::ggml_is_txq(tp)) rt.row_scales.assign(static_cast<size_t>(nrows), 1.0f);
     rt.data = dst;
     return rt;
   };
@@ -1844,7 +1960,11 @@ int cmd_speedbench(int argc, char** argv) {
   vx::probe::probe_gpus(pr, po);
   const auto hw = axd::plan::envelope_from_probe(pr, device);
 
-  const auto mspec = axd::model::make_preset_spec(preset, attn_type, ffn_type, head_type, global_ffn_type);
+  auto mspec = axd::model::make_preset_spec(preset, attn_type, ffn_type, head_type, global_ffn_type);
+  if (vx::ggml_is_txq(mspec.embd_type)) {
+    mspec.embd_type = static_cast<uint32_t>(vx::GgmlType::Q8_0);
+    mspec.tied_lm_head = false;
+  }
   SeedArena arena;
   const auto rw = build_fast_physical_footprint_weights(mspec, device, arena);
 
@@ -2002,16 +2122,20 @@ int cmd_quantize(int argc, char** argv) {
     else vx::fail("axd quantize: unknown argument '{}'", a);
   }
   if (global_ffn_t == 0) global_ffn_t = attn_t;
-  auto check_trellis = [](uint32_t t, const char* flag) {
-    if (!vx::quant::fitq::is_fitq(static_cast<int>(t)) && !vx::quant::vtq::is_vtq(static_cast<int>(t))) {
-      vx::fail("axd quantize: {}='{}' is not supported by native GPU trellis quantize (expected FITQ_T2..T5 or VTQ_T2..T5)",
+  auto check_trellis = [](uint32_t t, const char* flag, bool allow_keep) {
+    if (allow_keep && t == 0xFFFFFFFFu) return;
+    if (!vx::quant::fitq::is_fitq(static_cast<int>(t)) &&
+        !vx::quant::vtq::is_vtq(static_cast<int>(t)) &&
+        !vx::ggml_is_xq_v22(t)) {
+      vx::fail("axd quantize: {}='{}' is not supported by native GPU trellis quantize "
+               "(expected FITQ_T2..T5, VTQ_T2..T5, VXQ_*, ATXQ_*, TXQ_*)",
                flag, vx::ggml_type_name(t));
     }
   };
-  check_trellis(attn_t, "--attn-type");
-  check_trellis(ffn_t, "--ffn-type");
-  check_trellis(global_ffn_t, "--global-ffn-type");
-  check_trellis(head_t, "--head-type");
+  check_trellis(attn_t, "--attn-type", false);
+  check_trellis(ffn_t, "--ffn-type", false);
+  check_trellis(global_ffn_t, "--global-ffn-type", false);
+  check_trellis(head_t, "--head-type", true);
 
   auto mf = vx::gguf::ModelFiles::open(vx::platform::utf8_path(in_path));
   const auto all_tensors = mf.tensors();
@@ -2060,23 +2184,79 @@ int cmd_quantize(int argc, char** argv) {
       return attn_t;
     }
     if (t.name == "token_embd.weight" || t.name == "output.weight") {
+      if (head_t == 0xFFFFFFFFu) return t.type;
+      if (vx::ggml_is_txq(head_t) && (t.name == "token_embd.weight" || (t.shape[1] % 16) != 0)) {
+        return t.type;
+      }
       return head_t;
     }
     return t.type;
   };
 
+  auto resolve_target_type = [&](const vx::gguf::TensorInfo& t) -> uint32_t {
+    uint32_t dt = classify_target_type(t);
+    if (vx::ggml_is_txq(dt) && (t.shape.size() != 2 || (t.shape[0] % 128) != 0 || (t.shape[1] % 16) != 0)) {
+      dt = t.type;
+    }
+    return dt;
+  };
+
+  auto dequant_source_rows_f32 = [&](const vx::gguf::TensorInfo& src_ti, const uint8_t* src_ptr,
+                                     int r0, int rn, int ncols, std::vector<float>& dst) {
+    dst.resize(static_cast<size_t>(rn) * ncols);
+    if (vx::ggml_is_txq(src_ti.type)) {
+      if (src_ti.shape.size() != 2 || src_ti.shape[0] == 0 || src_ti.shape[1] == 0 ||
+          (src_ti.shape[0] % 128) != 0 || (src_ti.shape[1] % 16) != 0) {
+        vx::fail("axd quantize: source TXQ tensor '{}' requires 2D shape [ncols%128==0, nrows%16==0]",
+                 src_ti.name);
+      }
+      const auto* rs_ti = mf.tensor(src_ti.name + ".row_scale");
+      if (!rs_ti || static_cast<uint64_t>(src_ti.shape[1]) != rs_ti->n_elems) {
+        vx::fail("axd quantize: source TXQ tensor '{}' is missing valid '{}.row_scale'", src_ti.name, src_ti.name);
+      }
+      std::vector<float> rs_vals(static_cast<size_t>(rs_ti->n_elems));
+      vx::quant::dequant_row(rs_ti->type, mf.tensor_data(*rs_ti), static_cast<int>(rs_ti->n_elems), rs_vals.data());
+      for (int r = 0; r < rn; ++r) {
+        vx::quant::dequant_txq_row(src_ti.type, src_ptr, rs_vals[static_cast<size_t>(r0 + r)],
+                                   ncols, r0 + r, dst.data() + static_cast<size_t>(r) * ncols);
+      }
+      return;
+    }
+    float src_scale2 = 1.0f;
+    if (src_ti.type == static_cast<uint32_t>(vx::GgmlType::GGML_NVFP4)) {
+      if (const auto* s2_ti = mf.tensor(src_ti.name + ".scale2")) {
+        if (s2_ti->n_elems >= 1) {
+          std::vector<float> s2_vals(static_cast<size_t>(s2_ti->n_elems));
+          vx::quant::dequant_row(s2_ti->type, mf.tensor_data(*s2_ti),
+                                 static_cast<int>(s2_ti->n_elems), s2_vals.data());
+          src_scale2 = s2_vals[0];
+        }
+      }
+    }
+    const size_t src_rb = vx::quant::row_bytes(src_ti.type, ncols);
+    for (int r = 0; r < rn; ++r) {
+      vx::quant::dequant_row_scaled(src_ti.type, src_ptr + static_cast<size_t>(r0 + r) * src_rb,
+                                    ncols, src_scale2, dst.data() + static_cast<size_t>(r) * ncols);
+    }
+  };
+
   std::unordered_set<std::string> requantized_parents;
   for (const auto* ti : all_tensors) {
-    if (classify_target_type(*ti) != ti->type) requantized_parents.insert(ti->name);
+    const uint32_t dt = resolve_target_type(*ti);
+    if (dt != ti->type) requantized_parents.insert(ti->name);
   }
 
   struct OutTensorPlan {
     const vx::gguf::TensorInfo* src;
+    std::string out_name;
+    std::vector<uint64_t> out_shape;
     uint32_t dst_type;
     uint64_t dst_bytes;
+    bool is_txq_row_scale = false;
+    std::shared_ptr<std::vector<float>> shared_rs;
   };
   std::vector<OutTensorPlan> plans;
-  plans.reserve(all_tensors.size());
+  plans.reserve(all_tensors.size() + 512);
   uint64_t total_tensor_bytes = 0;
 
   for (const auto* ti : all_tensors) {
@@ -2087,11 +2267,22 @@ int cmd_quantize(int argc, char** argv) {
       }
       return false;
     };
-    if (strip_suffix(".scale2") || strip_suffix(".input_scale")) continue;
-    const uint32_t dt = classify_target_type(*ti);
+    if (strip_suffix(".scale2") || strip_suffix(".input_scale") || strip_suffix(".row_scale")) continue;
+    const uint32_t dt = resolve_target_type(*ti);
     const uint64_t db = (dt == ti->type) ? ti->nbytes : vx::ggml_tensor_bytes(dt, ti->n_elems).value();
-    plans.push_back(OutTensorPlan{ti, dt, db});
+    std::shared_ptr<std::vector<float>> rs_ptr;
+    if (vx::ggml_is_txq(dt) && dt != ti->type) {
+      rs_ptr = std::make_shared<std::vector<float>>();
+    }
+    plans.push_back(OutTensorPlan{ti, ti->name, ti->shape, dt, db, false, rs_ptr});
     total_tensor_bytes += db;
+    if (rs_ptr) {
+      const uint64_t nr = ti->shape[1];
+      const uint64_t rsb = nr * sizeof(float);
+      plans.push_back(OutTensorPlan{ti, ti->name + ".row_scale", {nr},
+                                    static_cast<uint32_t>(vx::GgmlType::F32), rsb, true, rs_ptr});
+      total_tensor_bytes += rsb;
+    }
   }
 
   std::vector<std::pair<std::string, vx::gguf::Value>> kvs;
@@ -2110,15 +2301,44 @@ int cmd_quantize(int argc, char** argv) {
   for (size_t idx = 0; idx < total_plans; ++idx) {
     const auto p = plans[idx];
     vx::gguf::OutTensorSlice sl;
-    sl.name = p.src->name;
-    sl.shape = p.src->shape;
+    sl.name = p.out_name;
+    sl.shape = p.out_shape;
     sl.type = p.dst_type;
     sl.nbytes = p.dst_bytes;
     const uint8_t* src_ptr = mf.tensor_data(*p.src);
-    if (p.dst_type == p.src->type) {
+    if (p.is_txq_row_scale) {
+      sl.stream_writer = [p](std::ostream& out) {
+        if (!p.shared_rs || p.shared_rs->size() * sizeof(float) != p.dst_bytes) {
+          vx::fail("axd quantize: missing pending TXQ row_scale for '{}'", p.out_name);
+        }
+        out.write(reinterpret_cast<const char*>(p.shared_rs->data()),
+                  static_cast<std::streamsize>(p.dst_bytes));
+        p.shared_rs->clear();
+        p.shared_rs->shrink_to_fit();
+      };
+    } else if (p.dst_type == p.src->type) {
       sl.raw_data = src_ptr;
+    } else if (vx::ggml_is_txq(p.dst_type)) {
+      sl.stream_writer = [&dequant_source_rows_f32, src_ptr, p, idx, total_plans, dev](std::ostream& out) {
+        const int ncols = static_cast<int>(p.src->shape[0]);
+        const int nrows = static_cast<int>(p.src->shape[1]);
+        std::vector<float> f32_buf;
+        dequant_source_rows_f32(*p.src, src_ptr, 0, nrows, ncols, f32_buf);
+        std::vector<uint8_t> out_buf(static_cast<size_t>(p.dst_bytes));
+        p.shared_rs->assign(static_cast<size_t>(nrows), 1.0f);
+        double last_sqnr = 0.0;
+        const int rc = xq_v22_encode_txq_f32(dev, static_cast<int>(p.dst_type), f32_buf.data(), nrows, ncols,
+                                             out_buf.data(), p.shared_rs->data(), &last_sqnr);
+        if (rc != 0) vx::fail("xq_v22_encode_txq_f32 failed on '{}' with rc={}", p.src->name, rc);
+        out.write(reinterpret_cast<const char*>(out_buf.data()), static_cast<std::streamsize>(out_buf.size()));
+        std::printf(" [%4zu/%4zu] %-36s %s -> %-9s (%6.2f MiB, SQNR=%5.2f dB)\n",
+                    idx + 1, total_plans, p.src->name.c_str(),
+                    std::string(vx::ggml_type_name(p.src->type)).c_str(),
+                    std::string(vx::ggml_type_name(p.dst_type)).c_str(),
+                    p.dst_bytes / 1048576.0, last_sqnr);
+      };
     } else {
-      sl.stream_writer = [&mf, src_ptr, p, idx, total_plans, dev](std::ostream& out) {
+      sl.stream_writer = [&dequant_source_rows_f32, src_ptr, p, idx, total_plans, dev](std::ostream& out) {
         const int ncols = static_cast<int>(p.src->shape[0]);
         const int nrows = static_cast<int>(p.src->shape[1]);
         const size_t src_rb = vx::quant::row_bytes(p.src->type, ncols);
@@ -2127,13 +2347,18 @@ int cmd_quantize(int argc, char** argv) {
         std::vector<float> f32_buf;
         std::vector<uint8_t> out_buf;
         double last_sqnr = 0.0;
+        const bool dst_is_xq128 = vx::ggml_is_vxq2(p.dst_type) || vx::ggml_is_atxq(p.dst_type);
+        const bool dst_is_vtq = vx::quant::vtq::is_vtq(static_cast<int>(p.dst_type));
         for (int r0 = 0; r0 < nrows; r0 += row_chunk) {
           const int rn = std::min(row_chunk, nrows - r0);
           const int64_t n_blks = (static_cast<int64_t>(rn) * ncols) / 128;
           out_buf.resize(static_cast<size_t>(rn) * dst_rb);
           int rc = 0;
-          const bool dst_is_vtq = vx::quant::vtq::is_vtq(static_cast<int>(p.dst_type));
-          if (p.src->type == static_cast<uint32_t>(vx::GgmlType::Q8_0)) {
+          if (dst_is_xq128) {
+            dequant_source_rows_f32(*p.src, src_ptr, r0, rn, ncols, f32_buf);
+            rc = xq_v22_encode_trellis128_f32(dev, static_cast<int>(p.dst_type),
+                                              f32_buf.data(), n_blks, out_buf.data(), &last_sqnr);
+          } else if (p.src->type == static_cast<uint32_t>(vx::GgmlType::Q8_0)) {
             rc = dst_is_vtq
                      ? vtq128_encode_q8_0(dev, static_cast<int>(p.dst_type),
                                           src_ptr + static_cast<size_t>(r0) * src_rb,
@@ -2150,22 +2375,7 @@ int cmd_quantize(int argc, char** argv) {
                                    reinterpret_cast<const uint16_t*>(src_ptr + static_cast<size_t>(r0) * src_rb),
                                    n_blks, out_buf.data(), &last_sqnr);
           } else {
-            float src_scale2 = 1.0f;
-            if (p.src->type == static_cast<uint32_t>(vx::GgmlType::GGML_NVFP4)) {
-              if (const auto* s2_ti = mf.tensor(p.src->name + ".scale2")) {
-                if (s2_ti->n_elems >= 1) {
-                  std::vector<float> s2_vals(static_cast<size_t>(s2_ti->n_elems));
-                  vx::quant::dequant_row(s2_ti->type, mf.tensor_data(*s2_ti),
-                                         static_cast<int>(s2_ti->n_elems), s2_vals.data());
-                  src_scale2 = s2_vals[0];
-                }
-              }
-            }
-            f32_buf.resize(static_cast<size_t>(rn) * ncols);
-            for (int r = 0; r < rn; ++r) {
-              vx::quant::dequant_row_scaled(p.src->type, src_ptr + static_cast<size_t>(r0 + r) * src_rb,
-                                            ncols, src_scale2, f32_buf.data() + static_cast<size_t>(r) * ncols);
-            }
+            dequant_source_rows_f32(*p.src, src_ptr, r0, rn, ncols, f32_buf);
             rc = dst_is_vtq
                      ? vtq128_encode_f32(dev, static_cast<int>(p.dst_type),
                                          f32_buf.data(), n_blks, out_buf.data(), &last_sqnr)
@@ -2243,6 +2453,45 @@ void cooldown_gpu(const std::string& pci_bus_id, int device, int target_temp_c, 
               tag, device, pci_bus_id.empty() ? "idx" : pci_bus_id.c_str(), temp, target_temp_c, waited);
 }
 
+uint64_t estimate_vision_mmproj_size_bytes(const std::string& mmproj_path) {
+  if (mmproj_path.empty()) return 0;
+  const auto p = vx::platform::utf8_path(mmproj_path);
+  if (axd::fitq::is_fitq2_vision_path(p)) {
+    try {
+      const auto fm = vx::fitq2::Fitq2Model::open(p);
+      uint64_t bytes = 0;
+      for (const auto& t : fm.records()) {
+        if (t.name.find("vision_tower") != std::string::npos ||
+            t.name.find("vision_adapter") != std::string::npos ||
+            t.name.find("vision_projection") != std::string::npos ||
+            t.name.find("embed_vision") != std::string::npos) {
+          for (const auto& [pk, pv] : t.parts) {
+            (void)pk;
+            bytes += pv.nbytes;
+          }
+        }
+      }
+      return bytes > 0 ? bytes : (256ull << 20);
+    } catch (...) {
+      return 256ull << 20;
+    }
+  }
+  std::error_code ec;
+  const auto sz = std::filesystem::file_size(p, ec);
+  return (!ec && sz > 0) ? static_cast<uint64_t>(sz) : 0ull;
+}
+
+std::unique_ptr<axd::vision::VisionEncoder> open_vision_encoder_any(
+    const std::string& mmproj_path,
+    const axd::vision::VisionEncoderConfig& vcfg) {
+  const auto p = vx::platform::utf8_path(mmproj_path);
+  if (axd::fitq::is_fitq2_vision_path(p)) {
+    return std::make_unique<axd::vision::VisionEncoder>(p, vcfg);
+  }
+  auto vmf = vx::gguf::ModelFiles::open(p);
+  return std::make_unique<axd::vision::VisionEncoder>(vmf, vcfg);
+}
+
 int cmd_vision_check(int argc, char** argv) {
   std::string mmproj_path;
   std::string image_path;
@@ -2271,12 +2520,12 @@ int cmd_vision_check(int argc, char** argv) {
   if (image_path.empty()) vx::fail("axd vision-check: --image <path> is required");
 
   const auto tl0 = std::chrono::steady_clock::now();
-  auto vmf = vx::gguf::ModelFiles::open(vx::platform::utf8_path(mmproj_path));
   axd::vision::VisionEncoderConfig vcfg;
   vcfg.device = device;
   vcfg.offload_mode = vmode;
   vcfg.explicit_vram_layers = explicit_vram_layers;
-  axd::vision::VisionEncoder venc(vmf, vcfg);
+  auto venc_ptr = open_vision_encoder_any(mmproj_path, vcfg);
+  auto& venc = *venc_ptr;
   const auto tl1 = std::chrono::steady_clock::now();
   std::printf("%s (loaded in %.2f s)\n", venc.format_summary().c_str(),
               std::chrono::duration<double>(tl1 - tl0).count());
@@ -2316,8 +2565,9 @@ int cmd_vision_check(int argc, char** argv) {
 
 struct PreparedCliDrafter {
   bool requested = false;       // drafter_arg is a path (not empty / "suffix" / "none")
-  bool is_dflash = false;       // true for both GGUF DFlash and HF SafeTensors DFlash
+  bool is_dflash = false;       // true for GGUF, HF SafeTensors, or FITQ 2.0 DFlash
   bool is_safetensors = false;  // true when loaded from HF SafeTensors dir/file
+  bool is_fitq2 = false;        // true when loaded from FITQ 2.0 drafter dir
   std::filesystem::path safetensors_path;
   std::unique_ptr<vx::gguf::ModelFiles> draft_mf;
   std::unique_ptr<axd::ref::RawDenseWeights> draft_rw;  // non-DFlash companion AR drafter (when enabled)
@@ -2325,13 +2575,15 @@ struct PreparedCliDrafter {
   uint64_t svd_head_vram_extra = 0;
   std::string resolved_svd_head;
 
-  bool has_dflash_source() const { return is_dflash && (is_safetensors || draft_mf != nullptr); }
+  bool has_dflash_source() const { return is_dflash && (is_safetensors || is_fitq2 || draft_mf != nullptr); }
 
   uint64_t estimate_vram(int ctx, int slots) const {
     if (!has_dflash_source()) return vram_reserve;
-    const uint64_t base = is_safetensors
-                              ? axd::spec::estimate_dflash_safetensors_vram_bytes(safetensors_path, ctx, slots)
-                              : axd::spec::estimate_dflash_vram_bytes(*draft_mf, ctx, slots);
+    const uint64_t base = is_fitq2
+                              ? axd::spec::estimate_dflash_fitq2_vram_bytes(safetensors_path, ctx, slots)
+                              : (is_safetensors
+                                     ? axd::spec::estimate_dflash_safetensors_vram_bytes(safetensors_path, ctx, slots)
+                                     : axd::spec::estimate_dflash_vram_bytes(*draft_mf, ctx, slots));
     return base + svd_head_vram_extra;
   }
 
@@ -2339,8 +2591,19 @@ struct PreparedCliDrafter {
     draft_mf.reset();
     safetensors_path.clear();
     is_safetensors = false;
+    is_fitq2 = false;
   }
 };
+
+void apply_volta_auto_window(int rows, PreparedCliDrafter& draft, axd::plan::PlanOptions& opts) {
+  if (rows != 1) return;
+  // Replan without reserving the drafter or collecting taps for unused proposals.
+  draft = PreparedCliDrafter{};
+  opts.drafter_loaded = false;
+  opts.drafter_vram_bytes = 0;
+  std::fprintf(stderr, "[DFlash] Volta Q4_K INT8 KV: automatic target-only decode. "
+                       "Set --spec-m >= 2 to draft or AXD_VOLTA_Q4K_TC_INT8=1 for Tensor Cores.\n");
+}
 
 PreparedCliDrafter prepare_cli_drafter(const std::string& drafter_arg,
                                        const std::string& draft_svd_head_arg,
@@ -2355,6 +2618,15 @@ PreparedCliDrafter prepare_cli_drafter(const std::string& drafter_arg,
   out.requested = true;
 
   const std::filesystem::path dpath = vx::platform::utf8_path(drafter_arg);
+  if (axd::spec::is_dflash_fitq2_dir(dpath)) {
+    out.is_dflash = true;
+    out.is_fitq2 = true;
+    out.safetensors_path = dpath;
+    out.resolved_svd_head =
+        resolve_draft_svd_head_path(draft_svd_head_arg, model_path, is_fitq1_model, &out.svd_head_vram_extra);
+    out.vram_reserve = out.estimate_vram(max_ctx, max_slots);
+    return out;
+  }
   if (axd::spec::is_dflash_safetensors_dir(dpath)) {
     out.is_dflash = true;
     out.is_safetensors = true;
@@ -2417,7 +2689,7 @@ std::unique_ptr<axd::spec::DFlashDrafter> init_dflash_drafter_or_fallback(
   }
   const auto td0 = std::chrono::steady_clock::now();
   std::unique_ptr<axd::spec::DFlashDrafter> dflash_eng;
-  if (draft.is_safetensors) {
+  if (draft.is_safetensors || draft.is_fitq2) {
     dflash_eng = std::make_unique<axd::spec::DFlashDrafter>(
         draft.safetensors_path, target_eng, device, max_ctx, max_slots, draft.resolved_svd_head);
   } else {
@@ -2495,19 +2767,21 @@ int cmd_run(int argc, char** argv) {
   std::string engram_adapter_path;
   bool allow_remote_images = false;
   int threads = 0;
-  int spec_m = 0;  // 0 = auto (32 on 3-Way Offload for Wide SpecTree, 16 on Full-VRAM!)
+  int spec_m = 0;  // 0 = auto (32 with a drafter or offload, 1 or 8 on Volta with Q4_K, else 16)
   int reps = 1;
   int cooldown_temp = 0;
   int cooldown_sec = 0;
   double geglu_skip = 0.0;
   double dma_ratio = -1.0;
   uint64_t vram_margin_bytes = 640ull * 1024 * 1024;
+  bool vram_margin_explicit = false;
   float relax_r = 0.0f;        // Default 100% strict lossless
   float relax_r_prose = 0.0f;  // Default 100% strict lossless
   bool no_relax = false;
   bool explicit_relax_prose = false;
   bool kv_q8 = true;
   bool kv_fp4 = false;
+  int kv_xq_bits = 0;
   bool exact_fp32 = false;
   bool force_paged_kv = false;
   int paged_kv_tokens = 0;
@@ -2570,7 +2844,7 @@ int cmd_run(int argc, char** argv) {
       }
     }
     if (!explicit_keys.count("kv-mode")) {
-      if (auto v = get_k("kv-mode"); !v.empty()) apply_kv_mode_str(v, kv_q8, kv_fp4);
+      if (auto v = get_k("kv-mode"); !v.empty()) apply_kv_mode_str(v, kv_q8, kv_fp4, &kv_xq_bits);
     }
     if (!explicit_keys.count("device") && !explicit_keys.count("devices")) {
       if (auto v = get_k("device"); !v.empty()) { device = axd::cli::parse_strict_int_flag(v, "config:device"); devices_list.clear(); }
@@ -2658,14 +2932,18 @@ int cmd_run(int argc, char** argv) {
     else if (a == "--dma-ratio") dma_ratio = axd::cli::parse_strict_double_flag(next(), "--dma-ratio");
     else if (a == "--wddm-margin-mib" || a == "--vram-margin-mb") {
       vram_margin_bytes = static_cast<uint64_t>(std::stoull(std::string(next()))) * 1024ull * 1024ull;
+      vram_margin_explicit = true;
     }
-    else if (parse_dense_bool_arg(a, "--kv-q8", bval)) { if (bval) { kv_q8 = true; kv_fp4 = false; } }
-    else if (parse_dense_bool_arg(a, "--kv-f16", bval)) { if (bval) { kv_q8 = false; kv_fp4 = false; } }
+    else if (parse_dense_bool_arg(a, "--kv-q8", bval)) { if (bval) { kv_q8 = true; kv_fp4 = false; kv_xq_bits = 0; } }
+    else if (parse_dense_bool_arg(a, "--kv-f16", bval)) { if (bval) { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 0; } }
     else if (parse_dense_bool_arg(a, "--kv-fp4", bval) || parse_dense_bool_arg(a, "--kv-q4", bval) ||
              parse_dense_bool_arg(a, "--kv-nvfp4", bval) || parse_dense_bool_arg(a, "--kv-nvfp4-raw", bval)) {
-      if (bval) { kv_q8 = true; kv_fp4 = true; }
+      if (bval) { kv_q8 = true; kv_fp4 = true; kv_xq_bits = 0; }
     }
-    else if (a == "--kv-mode" || a == "--kv") apply_kv_mode_str(next(), kv_q8, kv_fp4);
+    else if (parse_dense_bool_arg(a, "--kv-xq2", bval)) { if (bval) { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 2; } }
+    else if (parse_dense_bool_arg(a, "--kv-xq3", bval)) { if (bval) { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 3; } }
+    else if (parse_dense_bool_arg(a, "--kv-xq4", bval)) { if (bval) { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 4; } }
+    else if (a == "--kv-mode" || a == "--kv") apply_kv_mode_str(next(), kv_q8, kv_fp4, &kv_xq_bits);
     else if (parse_dense_bool_arg(a, "--chat", bval)) chat_mode = bval ? 1 : 0;
     else if (parse_dense_bool_arg(a, "--no-chat", bval)) chat_mode = bval ? 0 : 1;
     else if (a == "--reasoning-effort") reasoning_effort = std::string(next());
@@ -2680,6 +2958,7 @@ int cmd_run(int argc, char** argv) {
           "--threads", "--prefill-only", "--spec-m", "--reps", "--cooldown-temp", "--cooldown-sec", "--temp",
           "--relax", "--relax-prose", "--no-relax", "--geglu-skip", "--dma-ratio", "--vram-margin-mb",
           "--wddm-margin-mib", "--kv-q8", "--kv-f16", "--kv-fp4", "--kv-q4", "--kv-nvfp4", "--kv-nvfp4-raw",
+          "--kv-xq2", "--kv-xq3", "--kv-xq4",
           "--kv-mode", "--chat", "--no-chat", "--reasoning-effort", "--help"};
       fail_unknown_flag("vx dense run", a, kRunFlags);
     }
@@ -2742,7 +3021,7 @@ int cmd_run(int argc, char** argv) {
   }
 
   const auto model_fs_path = vx::platform::utf8_path(model_path);
-  const bool is_fitq1_model = vx::fitq::FitqFile::is_fitq_path(model_fs_path);
+  const bool is_fitq1_model = axd::fitq::is_any_fitq_path(model_fs_path);
 
   std::unique_ptr<vx::gguf::ModelFiles> mf_holder;
   std::unique_ptr<axd::model::BoundDenseModel> gguf_bound;
@@ -2753,7 +3032,7 @@ int cmd_run(int argc, char** argv) {
     fitq1_weights = std::make_unique<axd::fitq::Fitq1DenseWeights>(axd::fitq::bind_dense_fitq(model_fs_path));
     model_spec = fitq1_weights->spec;
     if (fitq1_weights->tokenizer_json_path.empty()) {
-      vx::fail("axd run: missing companion tokenizer.json for FITQ 1.0 model '{}'", model_path);
+      vx::fail("axd run: missing companion tokenizer.json for FITQ model '{}'", model_path);
     }
     vocab_cfg = axd::tok::load_vocab_from_hf_tokenizer_json(
         fitq1_weights->tokenizer_json_path, fitq1_weights->bos_id, fitq1_weights->eos_id, fitq1_weights->pad_id);
@@ -2784,9 +3063,8 @@ int cmd_run(int argc, char** argv) {
 
   uint64_t vision_vram_reserve = 0;
   if (!mmproj_path.empty() && vision_mode == axd::vision::VisionOffloadMode::Vram) {
-    std::error_code ec;
-    const auto mm_sz = std::filesystem::file_size(vx::platform::utf8_path(mmproj_path), ec);
-    if (!ec && mm_sz > 0) vision_vram_reserve = mm_sz + (256ull * 1024 * 1024);
+    const uint64_t mm_sz = estimate_vision_mmproj_size_bytes(mmproj_path);
+    if (mm_sz > 0) vision_vram_reserve = mm_sz + (256ull * 1024 * 1024);
   }
 
   auto engram_adapter = load_cli_engram_adapter(engram_adapter_path, model_spec);
@@ -2798,6 +3076,7 @@ int cmd_run(int argc, char** argv) {
   popts.spec_window_m = (drafter_arg == "none") ? 1 : ((spec_m > 0) ? spec_m : 16);
   popts.kv_fp8_or_q8 = kv_q8;
   popts.kv_fp4 = kv_fp4;
+  popts.kv_xq_bits = kv_xq_bits;
   popts.devices = devices_list;
   popts.parallel_pref = parallel_pref;
   if (parallel_pref == axd::plan::ParallelPref::TensorParallel &&
@@ -2815,6 +3094,7 @@ int cmd_run(int argc, char** argv) {
   popts.lora_vram_bytes += engram_vram_reserve;
   popts.vision_vram_bytes = vision_vram_reserve;
   popts.wddm_margin_bytes = vram_margin_bytes;
+  popts.vram_margin_explicit = vram_margin_explicit;
   popts.cpu_geglu_skip_ratio = geglu_skip;
   popts.dma_share_override = dma_ratio;
   popts.enforce_host_ram_preflight = true;
@@ -2843,7 +3123,10 @@ int cmd_run(int argc, char** argv) {
   auto splan = axd::plan::build_split_plan(model_spec, hw, popts);
   const bool auto_wide_spec = (drafter_arg != "none") && (spec_m <= 0) &&
                               (draft.is_dflash || (splan.host_pinned_dma_bytes + splan.host_avx2_ram_bytes) > 0);
-  const int eff_spec_m = (drafter_arg == "none") ? 1 : (auto_wide_spec ? 32 : ((spec_m > 0) ? spec_m : 16));
+  const int auto_rows = (auto_wide_spec && draft.is_dflash)
+      ? auto_verify_rows(model_spec, hw, splan, popts.devices.size()) : 0;
+  apply_volta_auto_window(auto_rows, draft, popts);
+  const int eff_spec_m = (drafter_arg == "none") ? 1 : (auto_wide_spec ? (auto_rows > 0 ? auto_rows : 32) : ((spec_m > 0) ? spec_m : 16));
   if (auto_wide_spec) {
     popts.spec_window_m = eff_spec_m;
     splan = axd::plan::build_split_plan(model_spec, hw, popts);
@@ -2861,14 +3144,14 @@ int cmd_run(int argc, char** argv) {
   ecfg.max_context = max_ctx;
   ecfg.paged_kv_pool_tokens = (force_paged_kv && paged_kv_tokens == 0) ? max_ctx : paged_kv_tokens;
   ecfg.kv_fp4 = kv_fp4;
+  ecfg.kv_xq_bits = kv_xq_bits;
   ecfg.cpu_threads = threads;
   ecfg.lora_adapters = load_lora_specs(lora_specs, model_spec);
   ecfg.engram_adapter = engram_adapter;
   ecfg.reserved_vram_after_engine = draft.vram_reserve + vision_vram_reserve;
   if (!mmproj_path.empty() && vision_mode != axd::vision::VisionOffloadMode::Stream && vision_vram_reserve == 0) {
-    std::error_code ec;
-    const auto mm_sz = std::filesystem::file_size(vx::platform::utf8_path(mmproj_path), ec);
-    if (!ec && mm_sz > 0) ecfg.reserved_vram_after_engine += std::min<uint64_t>(mm_sz + (128ull << 20), 512ull << 20);
+    const uint64_t mm_sz = estimate_vision_mmproj_size_bytes(mmproj_path);
+    if (mm_sz > 0) ecfg.reserved_vram_after_engine += std::min<uint64_t>(mm_sz + (128ull << 20), 512ull << 20);
   }
   if (exact_fp32) ecfg.exact_fp32_fitq = true;
   if (const char* ef = getenv_axd_vxd("AXD_EXACT_FP32", "VXD_EXACT_FP32"); ef && std::atoi(ef) != 0) {
@@ -2926,7 +3209,7 @@ int cmd_run(int argc, char** argv) {
         "vx dense run", parallel_pref, draft, target_eng, device, max_ctx, 1, nullptr);
   } else if (draft.requested && draft.draft_rw) {
     const auto dplan = build_companion_drafter_plan(
-        draft.draft_rw->spec, hw, splan, max_ctx, kv_q8, vram_margin_bytes);
+        draft.draft_rw->spec, hw, splan, max_ctx, kv_q8, kv_fp4, kv_xq_bits, vram_margin_bytes);
     axd::engine::EngineConfig decfg = ecfg;
     decfg.engram_adapter.reset();
     decfg.reserved_vram_after_engine = vision_vram_reserve;
@@ -2938,7 +3221,6 @@ int cmd_run(int argc, char** argv) {
   std::unique_ptr<axd::vision::VisionEncoder> vision_eng;
   if (!mmproj_path.empty()) {
     const auto tv0 = std::chrono::steady_clock::now();
-    auto vmf = vx::gguf::ModelFiles::open(vx::platform::utf8_path(mmproj_path));
     axd::vision::VisionEncoderConfig vcfg;
     vcfg.device = device;
     vcfg.offload_mode = vision_mode;
@@ -2946,7 +3228,7 @@ int cmd_run(int argc, char** argv) {
     vcfg.max_soft_tokens = vision_tokens;
     vcfg.max_soft_tokens_cap = target_eng.stats().max_batch;
     vcfg.vram_margin_bytes = vram_margin_bytes;
-    vision_eng = std::make_unique<axd::vision::VisionEncoder>(vmf, vcfg);
+    vision_eng = open_vision_encoder_any(mmproj_path, vcfg);
     if (vision_eng->spec().text_hidden_size != target_eng.spec().n_embd) {
       vx::fail("vision mmproj text_hidden_size ({}) != target n_embd ({})",
                vision_eng->spec().text_hidden_size, target_eng.spec().n_embd);
@@ -3068,7 +3350,7 @@ int cmd_run(int argc, char** argv) {
       axd::spec::SpecConfig scfg;
       scfg.window_size = eff_spec_m;
       scfg.temperature = temp;
-      const bool active_relax = (!no_relax) && (temp <= 0.0f) && (!grammar) && (drafter_arg != "none") && (relax_r > 0.0f || relax_r_prose > 0.0f);
+      const bool active_relax = (!no_relax) && (temp <= 0.0f) && (!grammar) && (eff_spec_m > 1) && (relax_r > 0.0f || relax_r_prose > 0.0f);
       scfg.relax_r = active_relax ? relax_r : 0.0f;
       scfg.relax_r_prose = active_relax ? relax_r_prose : 0.0f;
       scfg.adaptive_relax = true;
@@ -3326,8 +3608,10 @@ struct DenseServeLoadParams {
   double geglu_skip = 0.0;
   double dma_ratio = -1.0;
   uint64_t vram_margin_bytes = 640ull * 1024 * 1024;
+  bool vram_margin_explicit = false;
   bool kv_q8 = true;
   bool kv_fp4 = false;
+  int kv_xq_bits = 0;
   std::vector<std::string> lora_specs;
   std::string draft_svd_head_arg;
   std::string engram_adapter_path;
@@ -3348,7 +3632,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
     const DenseServeLoadParams& lp) {
   auto rt = std::make_unique<axd::server::LoadedModelRuntime>();
   const auto model_fs_path = vx::platform::utf8_path(model_path);
-  const bool is_fitq1_model = vx::fitq::FitqFile::is_fitq_path(model_fs_path);
+  const bool is_fitq1_model = axd::fitq::is_any_fitq_path(model_fs_path);
 
   std::unique_ptr<vx::gguf::ModelFiles> mf_holder;
   std::unique_ptr<axd::model::BoundDenseModel> gguf_bound;
@@ -3359,7 +3643,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
     fitq1_weights = std::make_unique<axd::fitq::Fitq1DenseWeights>(axd::fitq::bind_dense_fitq(model_fs_path));
     model_spec = fitq1_weights->spec;
     if (fitq1_weights->tokenizer_json_path.empty()) {
-      vx::fail("vx dense serve: missing companion tokenizer.json for FITQ 1.0 model '{}'", model_path);
+      vx::fail("vx dense serve: missing companion tokenizer.json for FITQ model '{}'", model_path);
     }
     vocab_cfg = axd::tok::load_vocab_from_hf_tokenizer_json(
         fitq1_weights->tokenizer_json_path, fitq1_weights->bos_id, fitq1_weights->eos_id, fitq1_weights->pad_id);
@@ -3385,15 +3669,14 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
 
   uint64_t vision_vram_reserve = 0;
   if (!mmproj_path.empty()) {
-    std::error_code ec;
-    const auto mm_sz = std::filesystem::file_size(vx::platform::utf8_path(mmproj_path), ec);
+    const uint64_t mm_sz = estimate_vision_mmproj_size_bytes(mmproj_path);
     if (lp.vision_mode == axd::vision::VisionOffloadMode::Vram) {
-      if (!ec && mm_sz > 0) vision_vram_reserve = mm_sz + (256ull * 1024 * 1024);
+      if (mm_sz > 0) vision_vram_reserve = mm_sz + (256ull * 1024 * 1024);
     } else if (lp.vision_mode != axd::vision::VisionOffloadMode::Stream) {
       vision_vram_reserve = (model_spec.family == axd::model::Family::MuseGlimmer)
                                 ? (384ull * 1024 * 1024)
                                 : (320ull * 1024 * 1024);
-      if (!ec && mm_sz > 0) {
+      if (mm_sz > 0) {
         vision_vram_reserve = std::min<uint64_t>(std::max<uint64_t>(vision_vram_reserve, mm_sz + (128ull << 20)), 512ull << 20);
       }
     }
@@ -3413,6 +3696,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
   popts.spec_window_m = eff_spec_w;
   popts.kv_fp8_or_q8 = lp.kv_q8;
   popts.kv_fp4 = lp.kv_fp4;
+  popts.kv_xq_bits = lp.kv_xq_bits;
   popts.devices = lp.devices_list;
   popts.parallel_pref = lp.parallel_pref;
   if (lp.parallel_pref == axd::plan::ParallelPref::TensorParallel &&
@@ -3430,6 +3714,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
   popts.lora_vram_bytes += engram_vram_reserve;
   popts.vision_vram_bytes = vision_vram_reserve;
   popts.wddm_margin_bytes = lp.vram_margin_bytes;
+  popts.vram_margin_explicit = lp.vram_margin_explicit;
   popts.cpu_geglu_skip_ratio = lp.geglu_skip;
   popts.dma_share_override = lp.dma_ratio;
   popts.enforce_host_ram_preflight = true;
@@ -3464,9 +3749,12 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
   auto splan = axd::plan::build_split_plan(model_spec, hw, popts);
   const bool auto_wide_spec = (drafter_arg != "none") && (lp.spec_m <= 0) &&
                               (draft.is_dflash || (splan.host_pinned_dma_bytes + splan.host_avx2_ram_bytes) > 0);
+  const int auto_rows = (auto_wide_spec && draft.is_dflash)
+      ? auto_verify_rows(model_spec, hw, splan, popts.devices.size()) : 0;
+  apply_volta_auto_window(auto_rows, draft, popts);
   if (auto_wide_spec) {
-    eff_spec_w = 32;
-    popts.spec_window_m = 32;
+    eff_spec_w = auto_rows > 0 ? auto_rows : 32;
+    popts.spec_window_m = eff_spec_w;
     splan = axd::plan::build_split_plan(model_spec, hw, popts);
   }
   const std::string plan_txt = axd::plan::format_split_plan(model_spec, splan);
@@ -3485,6 +3773,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
                                   ? std::max(1, max_ctx * std::max(1, lp.max_slots))
                                   : lp.paged_kv_tokens;
   ecfg.kv_fp4 = lp.kv_fp4;
+  ecfg.kv_xq_bits = lp.kv_xq_bits;
   ecfg.cpu_threads = lp.threads;
   ecfg.lora_adapters = load_lora_specs(lp.lora_specs, model_spec);
   ecfg.engram_adapter = engram_adapter;
@@ -3521,7 +3810,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
         "vx dense serve", lp.parallel_pref, draft, *rt->target, lp.device, max_ctx, eff_df_slots, &eff_spec_w);
   } else if (draft.requested && draft.draft_rw) {
     const auto dplan = build_companion_drafter_plan(
-        draft.draft_rw->spec, hw, splan, max_ctx, lp.kv_q8, lp.vram_margin_bytes);
+        draft.draft_rw->spec, hw, splan, max_ctx, lp.kv_q8, lp.kv_fp4, lp.kv_xq_bits, lp.vram_margin_bytes);
     axd::engine::EngineConfig decfg = ecfg;
     decfg.engram_adapter.reset();
     decfg.reserved_vram_after_engine = vision_vram_reserve;
@@ -3532,7 +3821,6 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
 
   if (!mmproj_path.empty()) {
     const auto tv0 = std::chrono::steady_clock::now();
-    auto vmf = vx::gguf::ModelFiles::open(vx::platform::utf8_path(mmproj_path));
     axd::vision::VisionEncoderConfig vcfg;
     vcfg.device = lp.device;
     if (const char* vd = getenv_axd_vxd("AXD_VISION_DEVICE", "VXD_VISION_DEVICE"); vd && vd[0]) {
@@ -3546,7 +3834,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
     vcfg.max_soft_tokens = lp.vision_tokens;
     vcfg.max_soft_tokens_cap = rt->target->stats().max_batch;
     vcfg.vram_margin_bytes = lp.vram_margin_bytes;
-    rt->vision_encoder = std::make_unique<axd::vision::VisionEncoder>(vmf, vcfg);
+    rt->vision_encoder = open_vision_encoder_any(mmproj_path, vcfg);
     if (rt->vision_encoder->spec().text_hidden_size != rt->target->spec().n_embd) {
       vx::fail("vision mmproj text_hidden_size ({}) != target n_embd ({})",
                rt->vision_encoder->spec().text_hidden_size, rt->target->spec().n_embd);
@@ -3564,6 +3852,7 @@ std::unique_ptr<axd::server::LoadedModelRuntime> load_dense_server_runtime(
   rt->vram_bytes = splan.total_vram_used_bytes;
   rt->max_context = max_ctx;
   rt->default_spec_window = eff_spec_w;
+  rt->auto_verify_rows = auto_rows;
   rt->sync_raw_ptrs();
   return rt;
 }
@@ -3601,7 +3890,7 @@ int cmd_serve(int argc, char** argv) {
           "    --max-slots <N>              Concurrent continuous-batching slots (default: 1)\n"
           "    --paged-kv-tokens <N>        Paged KV pool token budget\n"
           "    --prefill-chunk <N>          Chunked prefill size\n"
-          "    --kv-q8|--kv-f16|--kv-fp4|--kv-mode <auto|fp16|int8|fp4>\n"
+          "    --kv-q8|--kv-f16|--kv-fp4|--kv-xq4|--kv-xq3|--kv-xq2|--kv-mode <auto|fp16|int8|fp4|xq4|xq3|xq2>\n"
           "    --device 0 | --devices 0,1 [--tensor-split|--gpu-share auto|70:30]\n"
           "  Protocols served simultaneously: OpenAI (/v1/chat/completions, /v1/responses, /v1/completions,\n"
           "    /v1/embeddings), Anthropic (/v1/messages, /v1/messages/count_tokens), Ollama (/api/chat,\n"
@@ -3661,8 +3950,10 @@ int cmd_serve(int argc, char** argv) {
   lp.geglu_skip = parsed.geglu_skip;
   lp.dma_ratio = parsed.dma_ratio;
   lp.vram_margin_bytes = parsed.vram_margin_bytes;
+  lp.vram_margin_explicit = parsed.vram_margin_explicit;
   lp.kv_q8 = parsed.kv_q8;
   lp.kv_fp4 = parsed.kv_fp4;
+  lp.kv_xq_bits = parsed.kv_xq_bits;
   lp.lora_specs = std::move(parsed.lora_specs);
   lp.draft_svd_head_arg = std::move(parsed.draft_svd_head_arg);
   lp.engram_adapter_path = std::move(parsed.engram_adapter_path);
@@ -3992,6 +4283,7 @@ int cmd_chat(int argc, char** argv) {
   uint64_t vram_margin_bytes = 640ull * 1024 * 1024;
   bool kv_q8 = true;
   bool kv_fp4 = false;
+  int kv_xq_bits = 0;
   bool exact_fp32 = false;
   bool force_paged_kv = false;
   int paged_kv_tokens = 0;
@@ -4162,11 +4454,20 @@ int cmd_chat(int argc, char** argv) {
         kv_from_cli = true;
       }
     }
+    else if (parse_dense_bool_arg(a, "--kv-xq2", bval)) {
+      if (bval) { explicit_kv_norm = "xq2"; explicit_kv_raw = "kv-xq2"; kv_from_cli = true; }
+    }
+    else if (parse_dense_bool_arg(a, "--kv-xq3", bval)) {
+      if (bval) { explicit_kv_norm = "xq3"; explicit_kv_raw = "kv-xq3"; kv_from_cli = true; }
+    }
+    else if (parse_dense_bool_arg(a, "--kv-xq4", bval)) {
+      if (bval) { explicit_kv_norm = "xq4"; explicit_kv_raw = "kv-xq4"; kv_from_cli = true; }
+    }
     else if (a == "--kv-mode" || a == "--kv") {
       const std::string_view raw_kv = next();
       const std::string norm = normalize_dense_kv_mode_value(raw_kv);
       if (norm.empty()) {
-        vx::fail("invalid or unsupported --kv-mode '{}' (expected auto, fp16/f16, int8/i8/q8/fp8, or fp4/q4/int4/nvfp4)",
+        vx::fail("invalid or unsupported --kv-mode '{}' (expected auto, fp16/f16, int8/i8/q8/fp8, fp4/q4/nvfp4, or xq2/xq3/xq4)",
                  raw_kv);
       }
       explicit_kv_norm = norm;
@@ -4183,6 +4484,7 @@ int cmd_chat(int argc, char** argv) {
           "--gpu-share", "--tensor-split", "--paged-kv", "--paged-kv-tokens", "--kv-pool-tokens",
           "--lora", "--engram-adapter", "--threads", "--spec-m", "--exact-fp32", "--mode", "--vram-margin-mb",
           "--wddm-margin-mib", "--kv-q8", "--kv-f16", "--kv-fp4", "--kv-q4", "--kv-nvfp4", "--kv-nvfp4-raw",
+          "--kv-xq2", "--kv-xq3", "--kv-xq4",
           "--kv-mode", "--kv", "--help"};
       fail_unknown_flag(std::string(CX_DENSE_CLI_NAME) + " chat", a, kChatFlags);
     }
@@ -4198,7 +4500,7 @@ int cmd_chat(int argc, char** argv) {
     }
     (void)mode_no_relax;
     if (mode_exact_fp32) exact_fp32 = true;
-    if (!final_kv.empty()) apply_kv_mode_str(final_kv, kv_q8, kv_fp4);
+    if (!final_kv.empty()) apply_kv_mode_str(final_kv, kv_q8, kv_fp4, &kv_xq_bits);
   }
   if (model_path.empty()) vx::fail("{} chat: specify a model path, directory, hf:org/repo, or --model <path>", CX_DENSE_CLI_NAME);
   materialize_tp_devices(tp_world_req, parallel_pref, devices_list, "vx dense chat");
@@ -4222,7 +4524,7 @@ int cmd_chat(int argc, char** argv) {
   const auto hw = axd::plan::envelope_from_probe(pr, device);
 
   const auto model_fs_path = vx::platform::utf8_path(model_path);
-  const bool is_fitq1_model = vx::fitq::FitqFile::is_fitq_path(model_fs_path);
+  const bool is_fitq1_model = axd::fitq::is_any_fitq_path(model_fs_path);
   std::unique_ptr<vx::gguf::ModelFiles> mf_holder;
   std::unique_ptr<axd::model::BoundDenseModel> gguf_bound;
   std::unique_ptr<axd::fitq::Fitq1DenseWeights> fitq1_weights;
@@ -4254,6 +4556,7 @@ int cmd_chat(int argc, char** argv) {
   popts.spec_window_m = (drafter_arg == "none") ? 1 : ((spec_m > 0) ? spec_m : 16);
   popts.kv_fp8_or_q8 = kv_q8;
   popts.kv_fp4 = kv_fp4;
+  popts.kv_xq_bits = kv_xq_bits;
   popts.devices = devices_list;
   popts.parallel_pref = parallel_pref;
   if (parallel_pref == axd::plan::ParallelPref::TensorParallel &&
@@ -4296,8 +4599,11 @@ int cmd_chat(int argc, char** argv) {
   auto splan = axd::plan::build_split_plan(model_spec, hw, popts);
   const bool auto_wide_spec = (drafter_arg != "none") && (spec_m <= 0) &&
                               (draft.is_dflash || (splan.host_pinned_dma_bytes + splan.host_avx2_ram_bytes) > 0);
+  const int auto_rows = (auto_wide_spec && draft.is_dflash)
+      ? auto_verify_rows(model_spec, hw, splan, popts.devices.size()) : 0;
+  apply_volta_auto_window(auto_rows, draft, popts);
   if (auto_wide_spec) {
-    popts.spec_window_m = 32;
+    popts.spec_window_m = auto_rows > 0 ? auto_rows : 32;
     splan = axd::plan::build_split_plan(model_spec, hw, popts);
   }
 
@@ -4310,6 +4616,7 @@ int cmd_chat(int argc, char** argv) {
   ecfg.max_context = max_ctx;
   ecfg.paged_kv_pool_tokens = (force_paged_kv && paged_kv_tokens == 0) ? max_ctx : paged_kv_tokens;
   ecfg.kv_fp4 = kv_fp4;
+  ecfg.kv_xq_bits = kv_xq_bits;
   ecfg.cpu_threads = threads;
   ecfg.lora_adapters = load_lora_specs(lora_specs, model_spec);
   ecfg.engram_adapter = engram_adapter;
@@ -4352,7 +4659,7 @@ int cmd_chat(int argc, char** argv) {
   std::printf("\n================================================================================\n");
   std::printf(" %s Interactive Chat REPL (v%s)\n", CX_BRAND_NAME, VX_VERSION_STR);
   std::printf(" Model: %s | ctx=%d | kv=%s | temp=%.2f | commands: /help /clear (/reset) /system /temp /max-tokens /reasoning /stats /save /ml (or \\) /exit\n",
-              model_spec.name.c_str(), max_ctx, kv_fp4 ? "fp4" : (kv_q8 ? "int8" : "fp16"), temperature);
+              model_spec.name.c_str(), max_ctx, dense_kv_mode_label(kv_q8, kv_fp4, kv_xq_bits), temperature);
   std::printf("================================================================================\n");
 
   g_chat_generating.store(false, std::memory_order_release);
@@ -4624,7 +4931,7 @@ int cmd_bench_serve(int argc, char** argv) {
   int max_tokens = 256;
   int max_ctx = 4096;
   int reps = 3;
-  int spec_m = 0;  // 0 = auto (M=32 DDTree for C=1, capped to block_size=16 per slot for C>=2)
+  int spec_m = 0;  // 0 = auto (32 for C=1, at most block_size=16 per slot for C>=2; Volta with Q4_K: 1 or 8 rows shared by the slots)
   float temperature = 0.0f;
   int device = 0;
   std::vector<int> devices_list;
@@ -4638,6 +4945,7 @@ int cmd_bench_serve(int argc, char** argv) {
   uint64_t vram_margin_bytes = 640ull * 1024 * 1024;
   bool kv_q8 = true;
   bool kv_fp4 = false;
+  int kv_xq_bits = 0;
   bool exact_fp32 = false;
   bool force_paged_kv = false;
   int dflash_slots_req = 0;
@@ -4695,12 +5003,15 @@ int cmd_bench_serve(int argc, char** argv) {
     else if (a == "--vram-margin-mb" || a == "--wddm-margin-mib") {
       vram_margin_bytes = static_cast<uint64_t>(std::stoull(std::string(next()))) * 1024ull * 1024ull;
     }
-    else if (a == "--kv-q8") { kv_q8 = true; kv_fp4 = false; }
-    else if (a == "--kv-f16") { kv_q8 = false; kv_fp4 = false; }
+    else if (a == "--kv-q8") { kv_q8 = true; kv_fp4 = false; kv_xq_bits = 0; }
+    else if (a == "--kv-f16") { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 0; }
     else if (a == "--kv-fp4" || a == "--kv-q4" || a == "--kv-nvfp4" || a == "--kv-nvfp4-raw") {
-      kv_q8 = true; kv_fp4 = true;
+      kv_q8 = true; kv_fp4 = true; kv_xq_bits = 0;
     }
-    else if (a == "--kv-mode" || a == "--kv") apply_kv_mode_str(next(), kv_q8, kv_fp4);
+    else if (a == "--kv-xq2") { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 2; }
+    else if (a == "--kv-xq3") { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 3; }
+    else if (a == "--kv-xq4") { kv_q8 = false; kv_fp4 = false; kv_xq_bits = 4; }
+    else if (a == "--kv-mode" || a == "--kv") apply_kv_mode_str(next(), kv_q8, kv_fp4, &kv_xq_bits);
     else if (a == "--exact-fp32") exact_fp32 = true;
     else vx::fail("axd bench-serve: unknown argument '{}'", a);
   }
@@ -4725,7 +5036,7 @@ int cmd_bench_serve(int argc, char** argv) {
   const auto hw = axd::plan::envelope_from_probe(pr, device);
 
   const auto model_fs_path = vx::platform::utf8_path(model_path);
-  const bool is_fitq1_model = vx::fitq::FitqFile::is_fitq_path(model_fs_path);
+  const bool is_fitq1_model = axd::fitq::is_any_fitq_path(model_fs_path);
   std::unique_ptr<vx::gguf::ModelFiles> mf_holder;
   std::unique_ptr<axd::model::BoundDenseModel> gguf_bound;
   std::unique_ptr<axd::fitq::Fitq1DenseWeights> fitq1_weights;
@@ -4754,7 +5065,8 @@ int cmd_bench_serve(int argc, char** argv) {
   auto engram_adapter = load_cli_engram_adapter(engram_adapter_path, model_spec);
   const uint64_t engram_vram_reserve = engram_adapter ? engram_adapter->estimate_vram_bytes(512) : 0ull;
 
-  const int eff_spec_m = use_dflash ? ((spec_m > 0) ? spec_m : 32) : 1;
+  int eff_spec_m = use_dflash ? ((spec_m > 0) ? spec_m : 32) : 1;
+  int auto_rows = 0;
   axd::plan::PlanOptions popts;
   popts.max_context = max_ctx;
   popts.max_slots = max_slots;
@@ -4762,6 +5074,7 @@ int cmd_bench_serve(int argc, char** argv) {
   popts.spec_window_m = eff_spec_m;
   popts.kv_fp8_or_q8 = kv_q8;
   popts.kv_fp4 = kv_fp4;
+  popts.kv_xq_bits = kv_xq_bits;
   popts.devices = devices_list;
   popts.parallel_pref = parallel_pref;
   if (parallel_pref == axd::plan::ParallelPref::TensorParallel &&
@@ -4781,6 +5094,15 @@ int cmd_bench_serve(int argc, char** argv) {
   popts.enforce_host_ram_preflight = true;
   warn_if_ctx_exceeds_train("BENCH-SERVE", false, max_ctx, model_spec);
   auto splan = axd::plan::build_split_plan(model_spec, hw, popts);
+  if (use_dflash && spec_m <= 0) {
+    auto_rows = auto_verify_rows(model_spec, hw, splan, devices_list.size());
+    apply_volta_auto_window(auto_rows, draft, popts);
+    if (auto_rows > 0) {
+      eff_spec_m = auto_rows;
+      popts.spec_window_m = auto_rows;
+      splan = axd::plan::build_split_plan(model_spec, hw, popts);
+    }
+  }
   const std::string plan_txt = axd::plan::format_split_plan(model_spec, splan);
   std::fwrite(plan_txt.data(), 1, plan_txt.size(), stdout);
 
@@ -4794,6 +5116,7 @@ int cmd_bench_serve(int argc, char** argv) {
   ecfg.max_slots = max_slots;
   ecfg.paged_kv_pool_tokens = paged_kv_tokens;
   ecfg.kv_fp4 = kv_fp4;
+  ecfg.kv_xq_bits = kv_xq_bits;
   ecfg.cpu_threads = threads;
   ecfg.lora_adapters = load_lora_specs(lora_specs, model_spec);
   ecfg.engram_adapter = engram_adapter;
@@ -4852,7 +5175,7 @@ int cmd_bench_serve(int argc, char** argv) {
     encoded_prompts.push_back(tok.encode(full_text));
   }
 
-  axd::spec::ContinuousBatchScheduler sched(*target_eng, nullptr, dflash_eng.get(), prefill_chunk);
+  axd::spec::ContinuousBatchScheduler sched(*target_eng, nullptr, dflash_eng.get(), prefill_chunk, 0, auto_rows);
 
   // Warmup pass (excluded from measurement)
   {
@@ -4892,7 +5215,7 @@ int cmd_bench_serve(int argc, char** argv) {
               prompt_file.c_str(), encoded_prompts.size(),
               use_dflash ? "DFlash-2(Lossless)" : "Pure-AR",
               temperature,
-              kv_fp4 ? "fp4" : (kv_q8 ? "int8" : "fp16"),
+              dense_kv_mode_label(kv_q8, kv_fp4, kv_xq_bits),
               target_eng->uses_paged_kv() ? "+PagedRadix" : "+Contig",
               max_slots, max_tokens, reps);
 
@@ -5046,9 +5369,18 @@ bool is_dense_gguf(const vx::gguf::ModelFiles& mf) {
 bool is_dense_model_path(const std::filesystem::path& path) {
   std::error_code ec;
   if (!std::filesystem::exists(path, ec)) return false;
+  if (axd::fitq::is_fitq2_path(path)) {
+    if (axd::fitq::is_fitq2_drafter_path(path)) return false;
+    try {
+      const auto fw = axd::fitq::bind_dense_fitq2(path);
+      return fw.spec.n_layer > 0;
+    } catch (...) {
+      return false;
+    }
+  }
   if (std::filesystem::is_directory(path, ec)) {
     const auto b = axd::cli::discover_local_bundle(path, /*disable_drafter=*/true, /*disable_vision=*/true);
-    if (b.model_path.empty()) return false;
+    if (b.model_path.empty() || b.model_path == path) return false;
     return is_dense_model_path(b.model_path);
   }
   if (vx::fitq::FitqFile::is_fitq_path(path)) {
@@ -5080,18 +5412,21 @@ bool is_dense_model_path(const std::filesystem::path& path) {
 
 DenseModelMeta inspect_dense_model_meta(const std::filesystem::path& path) {
   DenseModelMeta out;
-  if (vx::fitq::FitqFile::is_fitq_path(path)) {
+  if (axd::fitq::is_any_fitq_path(path)) {
     const auto fw = axd::fitq::bind_dense_fitq(path);
     out.name = fw.spec.name;
     out.arch = fw.spec.arch_str;
     out.family = axd::model::family_name(fw.spec.family);
-    out.quant_summary = fw.spec.fitq1_recipe_summary.empty() ? "FITQ-1.0" : fw.spec.fitq1_recipe_summary;
+    out.quant_summary = fw.spec.fitq1_recipe_summary.empty()
+                            ? (fw.spec.is_fitq2_container ? "FITQ-2.0" : "FITQ-1.0")
+                            : fw.spec.fitq1_recipe_summary;
     out.n_layer = fw.spec.n_layer;
     out.n_embd = fw.spec.n_embd;
     out.n_vocab = fw.spec.n_vocab;
     out.ctx_train = fw.spec.ctx_train;
     out.total_bytes = fw.spec.total_model_bytes();
-    out.is_fitq1_container = true;
+    out.is_fitq1_container = fw.spec.is_fitq1_container;
+    out.is_fitq2_container = fw.spec.is_fitq2_container;
     out.tokenizer_json_path = fw.tokenizer_json_path;
     return out;
   }
@@ -5107,6 +5442,7 @@ DenseModelMeta inspect_dense_model_meta(const std::filesystem::path& path) {
   out.ctx_train = bm.spec.ctx_train;
   out.total_bytes = bm.spec.total_model_bytes();
   out.is_fitq1_container = false;
+  out.is_fitq2_container = false;
   return out;
 }
 
@@ -5114,7 +5450,7 @@ int print_dense_inspect(const std::filesystem::path& path, const std::string& js
   const DenseModelMeta meta = inspect_dense_model_meta(path);
   std::printf("Model  %s (%s, %s): %d layers, hidden %d, vocab %d, context %d\n",
               meta.name.c_str(), meta.arch.c_str(),
-              meta.is_fitq1_container ? "FITQ 1.0" : "GGUF Dense",
+              meta.is_fitq2_container ? "FITQ 2.0" : (meta.is_fitq1_container ? "FITQ 1.0" : "GGUF Dense"),
               meta.n_layer, meta.n_embd, meta.n_vocab, meta.ctx_train);
   std::printf("  family: %s | quant: %s | total bytes: %.3f GB (%llu)\n",
               meta.family.c_str(), meta.quant_summary.c_str(),
@@ -5126,7 +5462,7 @@ int print_dense_inspect(const std::filesystem::path& path, const std::string& js
         .key("name").value(meta.name)
         .key("arch").value(meta.arch)
         .key("family").value(meta.family)
-        .key("format").value(std::string(meta.is_fitq1_container ? "FITQ" : "GGUF"))
+        .key("format").value(std::string(meta.is_fitq2_container ? "FITQ2" : (meta.is_fitq1_container ? "FITQ" : "GGUF")))
         .key("quant").value(meta.quant_summary)
         .key("n_layer").value(static_cast<int64_t>(meta.n_layer))
         .key("n_embd").value(static_cast<int64_t>(meta.n_embd))
@@ -5147,20 +5483,71 @@ int print_dense_plan(const std::filesystem::path& path,
                      int max_ctx,
                      int max_slots,
                      bool kv_int8,
-                     bool kv_fp4) {
+                     bool kv_fp4,
+                     int kv_xq_bits,
+                     std::string_view mode_str,
+                     std::string_view kv_raw,
+                     std::string_view parallel_str,
+                     const std::vector<int>& devices) {
+  bool eff_kv_int8 = kv_int8;
+  bool eff_kv_fp4 = kv_fp4;
+  int eff_kv_xq_bits = kv_xq_bits;
+  if (!mode_str.empty() || !kv_raw.empty()) {
+    std::string mode_lo(mode_str);
+    for (char& ch : mode_lo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (mode_lo.empty() || mode_lo == "default" || mode_lo == "lossless" || mode_lo == "exact") {
+      std::string kv_norm;
+      if (!kv_raw.empty()) {
+        kv_norm = normalize_dense_kv_mode_value(kv_raw);
+        if (kv_norm.empty()) {
+          std::string kv_lo(kv_raw);
+          for (char& ch : kv_lo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+          if (kv_lo == "f32" || kv_lo == "k32") kv_norm = "f16";
+        }
+      }
+      bool exact_fp32 = false;
+      bool no_relax = false;
+      std::string final_kv;
+      std::string resolve_err;
+      if (!resolve_dense_mode_and_kv(mode_lo, !mode_lo.empty(), kv_norm, kv_raw, !kv_raw.empty(),
+                                     exact_fp32, no_relax, final_kv, resolve_err)) {
+        vx::fail("vx plan: {}", resolve_err);
+      }
+      if (!final_kv.empty()) {
+        apply_kv_mode_str(final_kv, eff_kv_int8, eff_kv_fp4, &eff_kv_xq_bits);
+      }
+    }
+  }
   axd::model::DenseModelSpec spec;
-  if (vx::fitq::FitqFile::is_fitq_path(path)) {
+  if (axd::fitq::is_any_fitq_path(path)) {
     spec = axd::fitq::bind_dense_fitq(path).spec;
   } else {
     const auto mf = vx::gguf::ModelFiles::open(path);
     spec = axd::model::bind_dense_gguf(mf).spec;
   }
-  const axd::plan::HardwareEnvelope hw = axd::plan::envelope_from_probe(pr, 0);
   axd::plan::PlanOptions opts;
   opts.max_context = std::max(64, max_ctx);
   opts.max_slots = std::clamp(max_slots, 1, 32);
-  opts.kv_fp8_or_q8 = kv_int8;
-  opts.kv_fp4 = kv_fp4;
+  opts.kv_fp8_or_q8 = eff_kv_int8;
+  opts.kv_fp4 = eff_kv_fp4;
+  opts.kv_xq_bits = eff_kv_xq_bits;
+  if (!parallel_str.empty()) {
+    std::string par_lo(parallel_str);
+    for (char& ch : par_lo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (par_lo != "single") {
+      opts.parallel_pref = axd::plan::parse_parallel_pref(par_lo);
+      if (par_lo == "tp2") opts.tp_world = 2;
+      else if (par_lo == "tp4") opts.tp_world = 4;
+    }
+  }
+  if (!devices.empty()) {
+    opts.devices = devices;
+    if (opts.devices.size() > 1) {
+      populate_dense_device_hints(opts, pr);
+    }
+  }
+  const int primary_dev = !opts.devices.empty() ? opts.devices.front() : 0;
+  const axd::plan::HardwareEnvelope hw = axd::plan::envelope_from_probe(pr, primary_dev);
   const axd::plan::SplitPlan sp = axd::plan::build_split_plan(spec, hw, opts);
   const std::string report = axd::plan::format_split_plan(spec, sp);
   std::printf("%s\n", report.c_str());
@@ -5258,7 +5645,7 @@ int plan_dense_delegation(std::string_view cmd,
       "no-drafter", "no-vision", "allow-local-images", "allow-remote-images",
       "allow-unauthenticated", "exact-fp32",
       "unlock-concurrency", "max-slots-unlock", "paged-kv", "pp", "no-relax",
-      "kv-q8", "kv-f16", "kv-fp4", "kv-q4", "kv-nvfp4", "kv-nvfp4-raw"};
+      "kv-q8", "kv-f16", "kv-fp4", "kv-q4", "kv-nvfp4", "kv-nvfp4-raw", "kv-xq2", "kv-xq3", "kv-xq4"};
   static const std::unordered_set<std::string_view> kChatValOpts = {
       "model", "config", "cache-dir", "drafter", "draft-svd-head", "mmproj",
       "system", "reasoning-effort", "temp", "temperature", "max-tokens", "ctx", "device", "devices",
@@ -5268,7 +5655,7 @@ int plan_dense_delegation(std::string_view cmd,
       "kv", "stages", "max-context", "dflash", "backend", "mode"};
   static const std::unordered_set<std::string_view> kChatBoolOpts = {
       "no-drafter", "no-vision", "exact-fp32", "paged-kv", "pp",
-      "kv-q8", "kv-f16", "kv-fp4", "kv-q4", "kv-nvfp4", "kv-nvfp4-raw"};
+      "kv-q8", "kv-f16", "kv-fp4", "kv-q4", "kv-nvfp4", "kv-nvfp4-raw", "kv-xq2", "kv-xq3", "kv-xq4"};
 
   // Canonical config keys actually honored by Dense `cmd_serve` / `cmd_chat` (fail-closed:
   // any Unified-only key such as `port-file`, `models-dir`, `temperature`, `top-p`, etc.

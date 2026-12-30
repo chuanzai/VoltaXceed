@@ -83,6 +83,7 @@ struct Scheduler::Req {
   size_t fed = 0;                 // prompt tokens in the slot (reused + prefilled)
   int32_t root = -1;              // pending token (sampled, emitted, not fed)
   spec::SamplerState sst;         // committed sampler state (generated history, grammar)
+  std::optional<spec::SamplerConfig> min_tok_sampler;  // EOS-masked sampler active while generated < g.min_tokens
   spec::ProseState prose;         // per-request prose / structured-output state
   spec::AdaptiveRelaxState adaptive_relax;  // per-request adaptive relaxed acceptance controller
   float last_relax_base_r = 0.f;  // domain/prose base threshold of the last launched decode window
@@ -119,6 +120,8 @@ struct Scheduler::Cached {
   // KV precision and chunk policy belong to this scheduler/backend lifetime; preserve its producer as well.
   PrefillPath prefill_path = PrefillPath::Existing;
   std::string vision_key;         // empty for text-only entries; must match identically for multimodal reuse
+  uint64_t lora_version = 0;      // active LoRA epoch version at insertion (prevents stale KV reuse on swap)
+  uint64_t lora_state_hash = 0;   // active LoRA adapter/scale fingerprint at insertion
 };
 
 struct Scheduler::RadixNode {
@@ -131,6 +134,8 @@ struct Scheduler::RadixNode {
   std::string disk_path;       // non-empty when persisted in L3 NVMe disk cache
   uint64_t disk_token_hash = 0;
   PrefillPath prefill_path = PrefillPath::Existing;
+  uint64_t lora_version = 0;      // active LoRA epoch version at insertion
+  uint64_t lora_state_hash = 0;   // active LoRA adapter/scale fingerprint at insertion
   std::vector<float> logits;
   bool shared = false;
   uint64_t last = 0;
@@ -192,6 +197,14 @@ Scheduler::Scheduler(Backend& b, const SchedConfig& c) : b_(b), c_(c) {
       disk_cache_ = PrefixDiskCache(dir, static_cast<uint64_t>(max_gb * 1024.0 * 1024.0 * 1024.0));
     }
   }
+  try {
+    lora_json_ = b_.lora_json();
+    lora_adapters_ = b_.lora_adapters_state();
+  } catch (...) {
+    lora_json_ = "{\"adapters\":[]}";
+    lora_adapters_.clear();
+  }
+  (void)sync_lora_epoch(lora_adapters_);
   if (radix_on_) {
     b_.set_kv_evict_callback([this](int need_pages) { return evict_radix_leaves(need_pages); });
     if (disk_cache_.enabled()) radix_warm_from_disk();
@@ -210,13 +223,6 @@ Scheduler::Scheduler(Backend& b, const SchedConfig& c) : b_(b), c_(c) {
     if (async_overlap_on_) {
       delivery_th_ = std::thread([this] { delivery_loop(); });
     }
-  }
-  try {
-    lora_json_ = b_.lora_json();
-    lora_adapters_ = b_.lora_adapters_state();
-  } catch (...) {
-    lora_json_ = "{\"adapters\":[]}";
-    lora_adapters_.clear();
   }
   st_.kv_total_pages = b_.kv_total_pages();
   st_.kv_free_pages = b_.kv_free_pages();
@@ -877,9 +883,17 @@ void Scheduler::loop() {
             if (!b_.sleeping()) {
               const std::string refreshed_json = b_.lora_json();
               auto refreshed_ads = b_.lora_adapters_state();
-              std::lock_guard slk(stat_mu_);
-              lora_json_ = refreshed_json;
-              lora_adapters_ = std::move(refreshed_ads);
+              const bool lora_changed = sync_lora_epoch(refreshed_ads);
+              {
+                std::lock_guard slk(stat_mu_);
+                lora_json_ = refreshed_json;
+                lora_adapters_ = std::move(refreshed_ads);
+              }
+              if (lora_changed && !backend_faulted_) {
+                while (!cache_.empty() && !backend_faulted_) drop_cached(cache_.size() - 1);
+                if (!backend_faulted_) clear_radix_cache();
+                if (!backend_faulted_ && radix_on_ && disk_cache_.enabled()) radix_warm_from_disk();
+              }
             }
           } catch (const std::exception& e) {
             latch_if_device_fault(e);
@@ -1047,9 +1061,17 @@ void Scheduler::loop() {
         if (!b_.sleeping()) {
           const std::string refreshed_json = b_.lora_json();
           auto refreshed_ads = b_.lora_adapters_state();
-          std::lock_guard slk(stat_mu_);
-          lora_json_ = refreshed_json;
-          lora_adapters_ = std::move(refreshed_ads);
+          const bool lora_changed = sync_lora_epoch(refreshed_ads);
+          {
+            std::lock_guard slk(stat_mu_);
+            lora_json_ = refreshed_json;
+            lora_adapters_ = std::move(refreshed_ads);
+          }
+          if (lora_changed && !backend_faulted_) {
+            while (!cache_.empty() && !backend_faulted_) drop_cached(cache_.size() - 1);
+            if (!backend_faulted_) clear_radix_cache();
+            if (!backend_faulted_ && radix_on_ && disk_cache_.enabled()) radix_warm_from_disk();
+          }
         }
       } catch (const std::exception& e) {
         latch_if_device_fault(e);
@@ -1495,6 +1517,14 @@ void Scheduler::prune_empty_radix_path(RadixNode* n) {
   }
 }
 
+bool Scheduler::sync_lora_epoch(const std::vector<LoraAdapterState>& ads) {
+  std::lock_guard lk(radix_mu_);
+  const bool changed = lora_epoch_.sync_from(ads);
+  lora_state_hash_atomic_.store(lora_epoch_.state_hash, std::memory_order_release);
+  lora_version_atomic_.store(lora_epoch_.version, std::memory_order_release);
+  return changed;
+}
+
 uint64_t Scheduler::prefix_compat_hash() const {
   const uint64_t base = b_.prefix_compat_hash();
   if (base == 0) return 0;
@@ -1512,6 +1542,8 @@ uint64_t Scheduler::prefix_compat_hash() const {
   mix_u64(static_cast<uint64_t>(static_cast<int64_t>(eff_cap)));
   mix_u64(static_cast<uint64_t>(static_cast<int64_t>(c_.prefill_chunk_min)));
   mix_u64((c_.reproducible ? 1ULL : 0ULL) | (b_.info().exact_prompt_reuse_only ? 2ULL : 0ULL));
+  // Isolate persistent L3 NVMe prefixes by active LoRA adapter set & scale fingerprint.
+  mix_u64(lora_state_hash_atomic_.load(std::memory_order_acquire));
   return h ? h : 1ULL;
 }
 
@@ -1555,6 +1587,8 @@ void Scheduler::radix_warm_from_disk() {
       cur->disk_path = std::move(em.path);
       cur->disk_token_hash = em.token_hash;
       cur->prefill_path = em.prefill_path;
+      cur->lora_version = lora_epoch_.version;
+      cur->lora_state_hash = lora_epoch_.state_hash;
       cur->logits = std::move(em.logits);
       cur->shared = em.shared;
       cur->last = ++clock_;
@@ -1889,7 +1923,8 @@ bool Scheduler::radix_has_exact(const std::vector<int32_t>& tokens, PrefillPath 
     if (it == cur->tail_children.end()) return false;
     cur = it->second.get();
   }
-  return cur->has_entry() && cur->prefill_path == path;
+  return cur->has_entry() && cur->prefill_path == path &&
+         lora_epoch_.matches(cur->lora_version, cur->lora_state_hash);
 }
 
 Scheduler::RadixNode* Scheduler::radix_match(const std::vector<int32_t>& prompt, PrefillPath path, size_t* matched_tokens) const {
@@ -1900,7 +1935,8 @@ Scheduler::RadixNode* Scheduler::radix_match(const std::vector<int32_t>& prompt,
   RadixNode* best = nullptr;
   size_t best_len = 0;
   auto consider = [&](RadixNode* n, size_t len) {
-    if (!n || !n->has_entry() || n->prefill_path != path) return;
+    if (!n || !n->has_entry() || n->prefill_path != path ||
+        !lora_epoch_.matches(n->lora_version, n->lora_state_hash)) return;
     if (static_cast<int>(len) < c_.min_reuse_tokens) return;
     if (b_.info().exact_prompt_reuse_only && len != prompt.size()) return;
     if (len == prompt.size() && n->logits.empty()) return;
@@ -1969,7 +2005,8 @@ bool Scheduler::radix_insert(const std::vector<int32_t>& tokens, int slot, Prefi
       }
       cur = ch.get();
     }
-    if (cur->prefix_id >= 0 && cur->prefill_path == path) {
+    if (cur->prefix_id >= 0 && cur->prefill_path == path &&
+        lora_epoch_.matches(cur->lora_version, cur->lora_state_hash)) {
       cur->last = ++clock_;
       if (shared) cur->shared = true;
       if (!logits.empty()) cur->logits = logits;
@@ -2005,6 +2042,8 @@ bool Scheduler::radix_insert(const std::vector<int32_t>& tokens, int slot, Prefi
     cur->prefix_id = pid;
     cur->in_ram = false;
     cur->prefill_path = path;
+    cur->lora_version = lora_epoch_.version;
+    cur->lora_state_hash = lora_epoch_.state_hash;
     cur->logits = logits;
     cur->shared = shared || cur->shared;
     cur->last = ++clock_;
@@ -2079,6 +2118,7 @@ void Scheduler::lookup_reuse(Req& r) {
     for (size_t i = 0; i < cache_.size(); ++i) {
       const Cached& e = cache_[i];
       if (e.prefill_path != r.prefill_path) continue;
+      if (!lora_epoch_.matches(e.lora_version, e.lora_state_hash)) continue;
       // Multimodal prefix-cache isolation:
       // - text-only requests never reuse a multimodal cached entry
       // - multimodal requests reuse a text-only entry only strictly before the first image token (shared system prompt),
@@ -2524,6 +2564,27 @@ void Scheduler::admit() {
       }
     }
     if (r.hist.empty()) r.hist.reserve(r.g.prompt.size() + 64);
+    if (r.g.min_tokens > 0) {
+      spec::SamplerConfig ms = r.g.sampler;
+      ms.relax_r = 0.f;
+      ms.relax_r_prose = -1.f;
+      ms.relax_domain = false;
+      auto ban_tok = [&](int32_t tid) {
+        if (tid < 0 || tid >= b_.info().n_vocab) return;
+        for (auto& kv : ms.logit_bias) {
+          if (kv.first == tid) {
+            kv.second = -std::numeric_limits<float>::infinity();
+            return;
+          }
+        }
+        ms.logit_bias.emplace_back(tid, -std::numeric_limits<float>::infinity());
+      };
+      for (int32_t e : b_.info().eos) ban_tok(e);
+      for (int32_t st : r.g.stop_tokens) ban_tok(st);
+      std::sort(ms.logit_bias.begin(), ms.logit_bias.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+      r.min_tok_sampler = std::move(ms);
+    }
     queued_count_.fetch_sub(1, std::memory_order_relaxed);
     r.state = Req::State::Prefill;
     active_count_.fetch_add(1, std::memory_order_release);
@@ -2557,7 +2618,8 @@ void Scheduler::sample_first(Req& r, const std::vector<float>& logits) {
     const bool lg_force = b_.apply_first_token_lang_guard(r.slot, r.g.prompt, has_grammar, eff_logits,
                                                           r.g.has_tools, r.g.ko_en_penalty_override,
                                                           r.g.ko_en_penalty_force);
-    spec::SamplerConfig scfg = r.g.sampler;
+    const bool active_min_tok = (r.g.min_tokens > 0 && r.generated < r.g.min_tokens && r.min_tok_sampler.has_value());
+    spec::SamplerConfig scfg = active_min_tok ? *r.min_tok_sampler : r.g.sampler;
     if (lg_force) scfg.strict_grammar_on_premasked = true;
     if (scfg.grammar) r.sst.grammar_state = scfg.grammar->start();
     spec::apply_mask_and_penalties(eff_logits, scfg, r.sst);
@@ -2609,7 +2671,8 @@ void Scheduler::after_prompt(Req& r, const std::vector<float>& logits) {
   if (!saved_radix && r.g.reuse && c_.max_snapshots > 0 && static_cast<int>(r.g.prompt.size()) >= c_.min_reuse_tokens &&
       b_.info().snapshots && can_save_snapshot(r.g.prompt.size(), logits.size()) &&
       std::none_of(cache_.begin(), cache_.end(), [&](const Cached& e) {
-        return e.snap >= 0 && e.prefill_path == r.prefill_path && e.vision_key == r.vision_key && e.tokens == r.g.prompt;
+        return e.snap >= 0 && e.prefill_path == r.prefill_path && e.vision_key == r.vision_key &&
+               lora_epoch_.matches(e.lora_version, e.lora_state_hash) && e.tokens == r.g.prompt;
       })) {
     SnapshotId s = -1;
     try {
@@ -2620,7 +2683,8 @@ void Scheduler::after_prompt(Req& r, const std::vector<float>& logits) {
     }
     if (backend_faulted_) return;
     if (s >= 0) {
-      cache_.push_back(Cached{r.g.prompt, s, -1, false, logits, ++clock_, r.prefill_path, r.vision_key});
+      cache_.push_back(Cached{r.g.prompt, s, -1, false, logits, ++clock_, r.prefill_path, r.vision_key,
+                              lora_epoch_.version, lora_epoch_.state_hash});
       std::lock_guard lk(stat_mu_);
       st_.snapshots++;
     }
@@ -2692,7 +2756,11 @@ void Scheduler::deliver(Req& r, const std::vector<int32_t>& toks, const std::vec
       }
     }
     r.generated++;
-    if ((!no_eos_stop && std::find(eos.begin(), eos.end(), t) != eos.end()) ||
+    // While generated < min_tokens, EOS and stop_tokens are already masked with -INF in min_tok_sampler.
+    // If an EOS or stop token is still sampled (e.g. a tight grammar permits only EOS after finishing),
+    // honor the stop cleanly so control tokens are never leaked into response text or token_ids.
+    if ((!no_eos_stop && (!r.g.ignore_eos || r.g.sampler.grammar != nullptr) &&
+         std::find(eos.begin(), eos.end(), t) != eos.end()) ||
         std::find(r.g.stop_tokens.begin(), r.g.stop_tokens.end(), t) != r.g.stop_tokens.end()) {
       f = Finish::Stop;
       break;
@@ -2821,7 +2889,8 @@ void Scheduler::finish(Req& r, Finish f, const std::string& err, int err_status)
                     static_cast<int>(r.hist.size()) >= c_.min_reuse_tokens &&
                     static_cast<int>(r.hist.size()) == slot_pos;
   if (park) {
-    cache_.push_back(Cached{std::move(r.hist), -1, r.slot, false, {}, ++clock_, r.prefill_path, r.vision_key});
+    cache_.push_back(Cached{std::move(r.hist), -1, r.slot, false, {}, ++clock_, r.prefill_path, r.vision_key,
+                            lora_epoch_.version, lora_epoch_.state_hash});
     trim_cache();
   } else if (!backend_faulted_) {
     try {
@@ -3141,7 +3210,8 @@ bool Scheduler::tick() {
             return true;
           }
           if (s >= 0) {
-            cache_.push_back(Cached{pre, s, -1, true, {}, ++clock_, r.prefill_path, {}});
+            cache_.push_back(Cached{pre, s, -1, true, {}, ++clock_, r.prefill_path, {},
+                                    lora_epoch_.version, lora_epoch_.state_hash});
             std::lock_guard lk(stat_mu_);
             st_.snapshots++;
           }
@@ -3239,17 +3309,18 @@ std::vector<R*> eligible_sorted(std::vector<std::unique_ptr<R>>& active) {
 
 // a request's draft never makes it unschedulable: it shrinks to what is left of the window's rows (at least the root)
 DecodeItem Scheduler::item_for(Req& r, int need) const {
+  const bool active_min_tok = (r.g.min_tokens > 0 && r.generated < r.g.min_tokens && r.min_tok_sampler.has_value());
   DecodeItem it;
   it.slot = r.slot;
   it.root = r.root;
-  it.cfg = &r.g.sampler;
+  it.cfg = active_min_tok ? &*r.min_tok_sampler : &r.g.sampler;
   it.st = &r.sst;
   it.seed = r.g.seed;
   it.policy = c_.policy;
   it.policy.allow_cross_req_suffix = r.g.reuse;
   it.policy.draft_pinned = c_.draft_explicit;
   if (r.g.sampler.prose) it.policy.prose_now = r.prose.prose();
-  if (r.g.sampler.relaxed()) {
+  if (!active_min_tok && r.g.sampler.relaxed()) {
     float base_r = r.g.sampler.relax_r;
     if (r.g.sampler.relax_domain && r.in_think) {
       base_r = 0.f;  // Reasoning inside <think>/[THINK] stays strictly lossless even if ProseTable is unavailable
@@ -3269,7 +3340,7 @@ DecodeItem Scheduler::item_for(Req& r, int need) const {
   }
   it.policy.relax_r = it.relax_r >= 0.f ? it.relax_r : 0.f;
   if (it.policy.depth_rule) {
-    const auto& sc = r.g.sampler;
+    const auto& sc = *it.cfg;
     const bool det_unshaped = sc.greedy() && !sc.grammar && sc.repeat_penalty == 1.f &&
                               sc.presence_penalty == 0.f && sc.frequency_penalty == 0.f &&
                               sc.dry_multiplier <= 0.f && sc.logit_bias.empty();
@@ -3279,7 +3350,13 @@ DecodeItem Scheduler::item_for(Req& r, int need) const {
       it.policy.relax_r = it.relax_r >= 0.f ? it.relax_r : 0.f;
     }
   }
-  it.policy.max_nodes = need - 1;
+  const int min_tok_draft_cap = active_min_tok ? std::max(0, r.g.min_tokens - r.generated - 1) : std::numeric_limits<int>::max();
+  if (active_min_tok) {
+    it.policy.hard_max_draft = (it.policy.hard_max_draft >= 0)
+                                   ? std::min<int32_t>(it.policy.hard_max_draft, static_cast<int32_t>(min_tok_draft_cap))
+                                   : static_cast<int32_t>(min_tok_draft_cap);
+  }
+  it.policy.max_nodes = std::min(std::max(0, need - 1), min_tok_draft_cap);
   if (it.policy.max_nodes > 0 &&
       (it.policy.max_depth == 0 || (it.policy.branch <= 1 && r.g.draft_nodes > c_.policy.max_nodes))) {
     it.policy.max_depth = std::max(it.policy.max_depth, it.policy.max_nodes);
@@ -3287,20 +3364,28 @@ DecodeItem Scheduler::item_for(Req& r, int need) const {
   // the deepest draft node stays inside the context: root at hist.size(), node at depth d at hist.size() + d <= ctx - 1
   // (a fully accepted chain must not commit past the request's KV pages)
   int room = b_.info().max_context - 1 - static_cast<int>(r.hist.size());
+  if (active_min_tok)
+    room = std::min(room, min_tok_draft_cap);
   if (!c_.reproducible && clamp_depth_rem_ && r.g.max_tokens > 0)
     room = std::min(room, std::max(0, r.g.max_tokens - r.generated - 1));
-  it.policy.max_depth = std::min(it.policy.max_depth, std::max(0, room));
+  const int clamped_room = std::max(0, room);
+  it.policy.max_depth = std::min(it.policy.max_depth, clamped_room);
+  it.policy.max_nodes = std::min(it.policy.max_nodes, clamped_room);
   if (it.policy.max_depth == 0) it.policy.max_nodes = 0;
   if (it.policy.max_nodes == 0) it.policy.max_depth = 0;
-  const int rem = r.g.max_tokens > 0 ? (r.g.max_tokens - r.generated) : room;
+  const int rem = r.g.max_tokens > 0 ? (r.g.max_tokens - r.generated) : clamped_room;
   const bool any_pf = !queue_.empty() || (inflight_.load(std::memory_order_relaxed) > static_cast<int>(active_.size())) ||
                       std::any_of(active_.begin(), active_.end(), [](const auto& a) { return a->state == Req::State::Prefill; });
   const int think_cap = r.g.max_think_tokens >= 0 ? r.g.max_think_tokens : c_.max_think_tokens;
   const bool near_think_cap = (think_cap > 0 && r.in_think && r.think_tokens + 8 >= think_cap);
-  it.suppress_overlap = r.suppress_overlap || near_think_cap;
+  const bool near_min_tok_end = (active_min_tok && (r.g.min_tokens - r.generated <= 8));
+  it.suppress_overlap = r.suppress_overlap || near_think_cap || near_min_tok_end;
   const int max_emit = 1 + std::max(it.policy.max_nodes, 5);
   it.more_follows = (rem > max_emit) && (room > max_emit) && !any_pf && !r.cancel_pending && !it.suppress_overlap;
-  it.max_tokens_rem = r.g.max_tokens > 0 ? std::min(r.g.max_tokens - r.generated, room) : room;
+  const int min_tok_emit_cap = active_min_tok ? std::max(1, r.g.min_tokens - r.generated) : std::numeric_limits<int>::max();
+  const int base_rem = r.g.max_tokens > 0 ? std::min(r.g.max_tokens - r.generated, 1 + clamped_room) : (1 + clamped_room);
+  it.max_tokens_rem = std::min(base_rem, min_tok_emit_cap);
+  it.ignore_eos = r.g.ignore_eos || active_min_tok;
   it.stop_tokens = &r.g.stop_tokens;
   it.want_top_logprobs = r.g.want_top_logprobs;
   return it;
@@ -3835,6 +3920,7 @@ LoraScaleStatus Scheduler::execute_lora_op_on_thread(LoraScaleReq& req) {
     try {
       const std::string refreshed_json = b_.lora_json();
       auto refreshed_ads = b_.lora_adapters_state();
+      (void)sync_lora_epoch(refreshed_ads);
       std::lock_guard slk(stat_mu_);
       lora_json_ = refreshed_json;
       lora_adapters_ = std::move(refreshed_ads);
@@ -3878,9 +3964,10 @@ LoraScaleStatus Scheduler::execute_lora_op_on_thread(LoraScaleReq& req) {
     }
     req.mutated = true;
     try {
+      const std::string refreshed_json = b_.lora_json();
+      auto refreshed_ads = b_.lora_adapters_state();
+      (void)sync_lora_epoch(refreshed_ads);
       if (!req.defer_publish) {
-        const std::string refreshed_json = b_.lora_json();
-        auto refreshed_ads = b_.lora_adapters_state();
         std::lock_guard slk(stat_mu_);
         lora_json_ = refreshed_json;
         lora_adapters_ = std::move(refreshed_ads);
@@ -4017,6 +4104,7 @@ LoraScaleStatus Scheduler::execute_lora_op_on_thread(LoraScaleReq& req) {
     return fail_st;
   }
 
+  (void)sync_lora_epoch(refreshed_ads);
   if (!req.defer_publish) {
     std::lock_guard slk(stat_mu_);
     lora_json_ = std::move(refreshed_json);

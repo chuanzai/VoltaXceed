@@ -158,6 +158,7 @@ struct SchedulerMetrics {
   bool uses_paged_kv = false;
   bool uses_fp4_kv = false;
   bool uses_int8_kv = false;
+  int kv_xq_bits = 0;
   bool has_dflash = false;
   engine::PagedKvStats paged_kv{};
   uint64_t requests_total = 0;
@@ -220,7 +221,8 @@ class ContinuousBatchScheduler {
                            engine::HybridDenseEngine* companion_drafter,
                            DFlashDrafter* dflash_drafter,
                            int prefill_chunk_size = engine::kPrefillChunkSize,
-                           size_t max_pending_jobs = 0);
+                           size_t max_pending_jobs = 0,
+                           int auto_verify_rows = 0);
   ~ContinuousBatchScheduler();
 
   ContinuousBatchScheduler(const ContinuousBatchScheduler&) = delete;
@@ -327,6 +329,7 @@ class ContinuousBatchScheduler {
   bool use_dflash_batched_ = false;
   dflash2::AdaptiveDraftKController adaptive_k_{};
   bool mixed_k_cohorts_enabled_ = true;
+  int auto_verify_rows_ = 0;
   std::vector<int> vram_graph_buckets_;
 
   // Worker-owned per-slot state & persistent prefix history

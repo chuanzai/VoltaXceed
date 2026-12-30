@@ -16,6 +16,7 @@
 #include "core/ggml_types.h"
 #include "kern/expert_lane_layout.h"
 #include "kern/pf_gemm.cuh"
+#include "kern/xq_moe_pf.cuh"
 #include "prefill/tpep_cublas.cuh"
 #include "quant/fitq.h"
 #include "quant/ggml_tables.h"
@@ -796,6 +797,34 @@ void pf_launch(uint32_t type, const PfGemmArgs& a, dim3 grid, cudaStream_t s) {
       default: break;
     }
   }
+  if (xq_k::is_xq_blk128(static_cast<int>(type))) {
+    if (a.K <= 0 || (a.K % 128) != 0 || a.M <= 0)
+      fail("prefill: {} requires K % 128 == 0 and M > 0, got {} x {}", ggml_type_name(type), a.M, a.K);
+    PfGemmArgs ax = a;
+    dim3 gx = grid;
+    const bool use_hilo = ax.hilo && ax.xl;
+    const int cc = pf_device_cc();
+    const bool is_t64 = (ax.tiles && ax.n_tiles && pf_tpep_is_t64_ntiles(ax.n_tiles));
+    if (ax.tiles) {
+      int dev = 0;
+      if (cudaGetDevice(&dev) == cudaSuccess) {
+        pf_tpep_cublas_invalidate_x(dev);
+#if defined(CX_ARCH_PACK_BLACKWELL)
+        vx::arch::blackwell::bw_fp4_invalidate_cache_dev(dev);
+#endif
+      }
+    }
+#if defined(CX_ARCH_PACK_BLACKWELL)
+    if (!use_hilo && vx::arch::blackwell::bw_try_launch_pf_xq(static_cast<int>(type), false, ax, gx, s, cc, is_t64)) {
+      VX_CK(cudaGetLastError());
+      return;
+    }
+#endif
+    if (is_t64) pf_tpep_split_t64_to_t32(ax, gx, s);
+    xq_k::launch_pf_gemm_xq(type, ax, gx, use_hilo, s);
+    VX_CK(cudaGetLastError());
+    return;
+  }
   if (quant::vtq::is_vtq(static_cast<int>(type))) {
     if (a.K <= 0 || (a.K % 128) != 0 || a.M <= 0)
       fail("prefill: {} requires K % 128 == 0 and M > 0, got {} x {}", ggml_type_name(type), a.M, a.K);
@@ -825,8 +854,8 @@ void pf_launch(uint32_t type, const PfGemmArgs& a, dim3 grid, cudaStream_t s) {
 #undef XPVQ
       default: break;
     }
-    if (av.fitq_prerot != 0)
-      fail("prefill: fitq_prerot set without active VTQ T64 kernel for {}", ggml_type_name(type));
+    if (av.fitq_prerot != 0 || av.fitq_sp != 0)
+      fail("prefill: fitq_prerot / fitq_sp set without active VTQ T64 kernel for {}", ggml_type_name(type));
   }
   if (lane::is_nl3(static_cast<int>(type)) || lane::is_nl4(static_cast<int>(type))) {
     if (a.K != quant::nl3::kCols || a.M <= 0 || a.M % 4)
